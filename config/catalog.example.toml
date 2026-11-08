@@ -119,8 +119,9 @@ required    = true
 
 [[server.env]]
 name        = "FIREFLY_III_PRESET"
-description = "The preset to use for the Firefly III instance"
-type        = "string"
+description = "The tool preset to expose from the Firefly III instance"
+type        = "enum"
+enum_values = ["default", "full", "basic", "budget", "reporting", "admin", "automation"]
 secret      = false
 required    = true
 
