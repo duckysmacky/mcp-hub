@@ -101,22 +101,66 @@ pub async fn register(
 
     Ok((
         StatusCode::CREATED,
-        Json(json!({
-            "client_id": client_id.as_str(),
-            "client_name": client_name,
-            "client_uri": client_uri,
-            "logo_uri": logo_uri,
-            "redirect_uris": request.redirect_uris,
-            "token_endpoint_auth_method": "none",
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-        })),
+        Json(registration_response(
+            &client_id,
+            client_name.as_deref(),
+            client_uri.as_deref(),
+            logo_uri.as_deref(),
+            &request.redirect_uris,
+        )),
     ))
+}
+
+/// Optional metadata is left out when absent: clients validate the response strictly
+/// and reject a `null` where they expect a string (Claude Code does).
+fn registration_response(
+    client_id: &str,
+    client_name: Option<&str>,
+    client_uri: Option<&str>,
+    logo_uri: Option<&str>,
+    redirect_uris: &[String],
+) -> Value {
+    let mut response = json!({
+        "client_id": client_id,
+        "redirect_uris": redirect_uris,
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+    });
+    for (key, value) in [
+        ("client_name", client_name),
+        ("client_uri", client_uri),
+        ("logo_uri", logo_uri),
+    ] {
+        if let Some(value) = value {
+            response[key] = json!(value);
+        }
+    }
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_omits_absent_metadata() {
+        let redirect_uris = ["http://localhost:1/cb".to_owned()];
+        let bare = registration_response("id", None, None, None, &redirect_uris);
+        for key in ["client_name", "client_uri", "logo_uri"] {
+            assert!(bare.get(key).is_none(), "{key}");
+        }
+        let full = registration_response(
+            "id",
+            Some("Name"),
+            Some("https://example.com"),
+            Some("https://example.com/a.png"),
+            &redirect_uris,
+        );
+        assert_eq!(full["client_name"], "Name");
+        assert_eq!(full["client_uri"], "https://example.com");
+        assert_eq!(full["logo_uri"], "https://example.com/a.png");
+    }
 
     #[test]
     fn optional_urls_must_be_https() {

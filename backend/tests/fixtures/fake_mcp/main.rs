@@ -123,6 +123,11 @@ async fn run_stdio(server: Server) {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let message: Value = serde_json::from_str(&line).unwrap();
+        // Notifications run inline so they take effect before any later request, as in a real server.
+        if message.get("id").is_none() {
+            server.handle(&message, Some(&stdout)).await;
+            continue;
+        }
         let (server, stdout) = (server.clone(), stdout.clone());
         tokio::spawn(async move {
             if let Some(response) = server.handle(&message, Some(&stdout)).await {
