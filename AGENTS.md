@@ -1,6 +1,6 @@
 # MCP Hub - Agent Guide
 
-MCP Hub is a self-hosted, multi-user gateway that turns **stdio (and some HTTP) MCP servers into per-user remote MCP endpoints**.
+MCP Hub is a self-hosted, multi-user gateway that turns **stdio (and some HTTP) MCP servers into per-user remote MCP endpoints**, and relays servers hosted elsewhere under the user's own login.
 
 A user signs in, picks an MCP server from the operator's **catalog** (for example Taiga or Firefly III), fills in **their own** credentials, and gets an endpoint at:
 
@@ -40,6 +40,7 @@ The reference deployment is `mcp.nikdor.xyz`. The project is built to be self-ho
 | Anything (first time in the repo) | `.context/README.md`, `.context/ARCHITECTURE.md` |
 | Spawning processes, stdio, `/mcp/{slug}` | `.context/BRIDGE.md`, `.context/SECURITY.md` |
 | Catalog file, env vars, `http` mode headers | `.context/CATALOG.md` |
+| Remote servers, the hub as an OAuth client | `.context/REMOTE.md`, `.context/SECURITY.md` |
 | Login, OAuth, tokens, consent | `.context/OAUTH.md`, `.context/SECRETS.md` |
 | Encryption, env storage, passwords | `.context/SECRETS.md` |
 | Database schema, migrations | `.context/DATA-MODEL.md` |
@@ -61,7 +62,7 @@ Never break these. Details and reasoning are in `.context/SECURITY.md`.
 4. **Secrets are write-only.** No API returns a secret value. Secrets are never logged, never put in error messages, and never sent to the frontend.
 5. **No token passthrough.** The hub's access tokens never reach an upstream MCP server or third-party API.
 6. **Tokens are opaque and stored only as SHA-256 hashes.** A token is also key material (it unwraps the user's DEK), so never log it or keep it in plaintext.
-7. **URL-type env values go through `net_guard`** (resolve the host, reject loopback/private/link-local addresses). Never just compare against the string "localhost".
+7. **URL-type env values go through `net_guard`** (resolve the host, reject loopback/private/link-local addresses). Never just compare against the string "localhost". The hub's own outgoing requests go through `outbound`, which checks the address it actually connects to; only a catalog entry's own origin is exempt.
 8. **The gateway never trusts a request because it comes from localhost** (child processes run on the same host).
 
 ## Commands
@@ -108,6 +109,8 @@ Before calling a task done, run fmt, clippy, and tests for every domain you touc
 | **Template / catalog entry** | One `[[server]]` in the catalog |
 | **Instance** | A user's configured copy of a catalog server or of their own custom server: slug, encrypted env values, disabled tools, enabled flag |
 | **Custom server** | A server definition a user writes themselves, stored on their instance. Only on hubs with `allow_custom_servers` |
+| **Remote server** | A server the hub doesn't run: a URL and how to log in there. From the catalog, or by URL on hubs with `allow_custom_remotes` |
+| **Connection** | A user's OAuth login at a remote server, with the hub as the client. Tokens are encrypted under the user's DEK |
 | **Slug** | URL segment of an instance. Unique **per user**, not globally; several users may each have `/mcp/taiga` |
 | **Session** | One MCP session (`Mcp-Session-Id`); until v3 each session owns one child process |
 | **Grant** | A user's OAuth approval for one client and one instance; shown in the UI and revocable |

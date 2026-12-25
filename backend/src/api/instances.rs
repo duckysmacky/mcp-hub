@@ -21,7 +21,8 @@ use crate::{
     audit,
     auth::CurrentSession,
     catalog::{
-        CUSTOM_SERVER_ID, CustomServer, EnvSpec, RuntimeKind, ServerMode, ServerTemplate, install,
+        Backend, CUSTOM_SERVER_ID, CustomServer, EnvSpec, RemoteAuth, RuntimeKind, ServerMode,
+        ServerTemplate, ServerType, install,
     },
     crypto, db,
     db::instances::{Instance, is_valid_slug},
@@ -33,6 +34,9 @@ const MAX_ENV_VALUE_BYTES: usize = 64 * 1024;
 const MAX_DISABLED_TOOLS: usize = 1000;
 const MAX_TOOL_NAME_BYTES: usize = 1024;
 const CUSTOM_SERVERS_OFF: &str = "the operator has turned custom servers off";
+const CUSTOM_REMOTES_OFF: &str = "the operator has turned remote servers by URL off";
+/// Set when a connection has to be made again. Also the flag `needs_attention` gets.
+const RECONNECT_REQUIRED: &str = "reconnect_required";
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -59,10 +63,43 @@ pub fn routes() -> Router<AppState> {
 #[derive(Serialize)]
 struct CatalogServer {
     id: String,
-    mode: ServerMode,
-    runtime: RuntimeKind,
-    package: String,
+    #[serde(flatten)]
+    source: Source,
     env: Vec<EnvSpec>,
+}
+
+/// Where a server comes from. A local one has the first three, a remote one the last two.
+#[derive(Default, Serialize)]
+struct Source {
+    #[serde(rename = "type")]
+    server_type: Option<ServerType>,
+    mode: Option<ServerMode>,
+    runtime: Option<RuntimeKind>,
+    package: Option<String>,
+    remote_url: Option<String>,
+    auth: Option<RemoteAuth>,
+}
+
+impl From<&ServerTemplate> for Source {
+    fn from(server: &ServerTemplate) -> Self {
+        let source = Self {
+            server_type: Some(server.server_type()),
+            ..Self::default()
+        };
+        match &server.backend {
+            Backend::Local(local) => Self {
+                mode: Some(local.mode),
+                runtime: Some(local.runtime),
+                package: Some(local.package.clone()),
+                ..source
+            },
+            Backend::Remote(remote) => Self {
+                remote_url: Some(remote.url.to_string()),
+                auth: Some(remote.auth),
+                ..source
+            },
+        }
+    }
 }
 
 async fn list_catalog(
@@ -75,9 +112,7 @@ async fn list_catalog(
         .filter(|server| server.enabled)
         .map(|server| CatalogServer {
             id: server.id.clone(),
-            mode: server.mode,
-            runtime: server.runtime,
-            package: server.package.clone(),
+            source: server.into(),
             env: server.env.clone(),
         })
         .collect();
@@ -87,6 +122,7 @@ async fn list_catalog(
 #[derive(Serialize)]
 struct CatalogSettingsResponse {
     custom_servers: bool,
+    custom_remotes: bool,
 }
 
 async fn catalog_settings(
@@ -95,6 +131,7 @@ async fn catalog_settings(
 ) -> Json<CatalogSettingsResponse> {
     Json(CatalogSettingsResponse {
         custom_servers: state.config.settings.catalog.allow_custom_servers,
+        custom_remotes: state.config.settings.catalog.allow_custom_remotes,
     })
 }
 
@@ -111,13 +148,24 @@ struct EnvStatus {
 }
 
 #[derive(Serialize)]
-struct InstanceResponse {
+struct ConnectionStatus {
+    /// `not_connected`, `connected` or `reconnect_required`.
+    state: &'static str,
+    issuer: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    connected_at: Option<OffsetDateTime>,
+}
+
+#[derive(Serialize)]
+pub struct InstanceResponse {
     id: i64,
     slug: String,
     server_id: String,
-    /// Fixed by the catalog or the custom definition. `null` once the server has left it.
-    runtime: Option<RuntimeKind>,
-    package: Option<String>,
+    /// Fixed by the catalog or the custom definition. All `null` once the server has left it.
+    #[serde(flatten)]
+    source: Source,
+    /// Only for a remote server with an OAuth login. Never holds a token.
+    connection: Option<ConnectionStatus>,
     enabled: bool,
     needs_attention: Option<String>,
     url: String,
@@ -162,6 +210,38 @@ async fn readable_values(
         .collect()
 }
 
+/// The state of an instance's OAuth connection, or `None` if its server uses none.
+async fn connection_status(
+    state: &AppState,
+    instance: &Instance,
+    template: &ServerTemplate,
+) -> Result<Option<ConnectionStatus>, ApiError> {
+    let Some(server) = template
+        .remote()
+        .filter(|server| server.auth == RemoteAuth::Oauth)
+    else {
+        return Ok(None);
+    };
+    let connection = db::connections::get(&state.pool, instance.id).await?;
+    let connection_state = match &connection {
+        None => "not_connected",
+        // Tokens are only for the address they were issued for.
+        Some(connection) if connection.server_url != server.url.as_str() => RECONNECT_REQUIRED,
+        Some(_) if instance.needs_attention.as_deref() == Some(RECONNECT_REQUIRED) => {
+            RECONNECT_REQUIRED
+        }
+        Some(_) => "connected",
+    };
+    let (issuer, connected_at) = connection
+        .map(|connection| (connection.issuer, connection.connected_at))
+        .unzip();
+    Ok(Some(ConnectionStatus {
+        state: connection_state,
+        issuer,
+        connected_at,
+    }))
+}
+
 async fn describe(
     state: &AppState,
     session: &CurrentSession,
@@ -173,6 +253,13 @@ async fn describe(
         Some(template) => readable_values(state, session, instance.id, template).await?,
         None => HashMap::new(),
     };
+    let connection = match template {
+        Some(template) => connection_status(state, &instance, template).await?,
+        None => None,
+    };
+    let needs_reconnect = connection
+        .as_ref()
+        .is_some_and(|connection| connection.state == RECONNECT_REQUIRED);
     let env: Vec<EnvStatus> = db::instances::list_env(&state.pool, instance.id)
         .await?
         .into_iter()
@@ -197,10 +284,12 @@ async fn describe(
         url: format!("{}/mcp/{}", state.config.public_url.as_str(), instance.slug),
         slug: instance.slug,
         server_id: instance.server_id,
-        runtime: template.map(|server| server.runtime),
-        package: template.map(|server| server.package.clone()),
+        source: template.map(Source::from).unwrap_or_default(),
+        connection,
         enabled: instance.enabled,
-        needs_attention: instance.needs_attention,
+        needs_attention: instance
+            .needs_attention
+            .or_else(|| needs_reconnect.then(|| RECONNECT_REQUIRED.to_owned())),
         env,
         missing_required,
         disabled_tools: instance.disabled_tools.0,
@@ -210,7 +299,7 @@ async fn describe(
     })
 }
 
-async fn owned_instance(
+pub(super) async fn owned_instance(
     state: &AppState,
     session: &CurrentSession,
     id: i64,
@@ -220,15 +309,14 @@ async fn owned_instance(
         .ok_or(ApiError::NotFound)
 }
 
-fn template_of<'a>(
+pub(super) fn template_of<'a>(
     state: &'a AppState,
     instance: &Instance,
 ) -> Result<Cow<'a, ServerTemplate>, ApiError> {
     let template = state.template_for(instance).ok_or_else(|| {
-        ApiError::Conflict(if instance.custom.is_some() {
-            CUSTOM_SERVERS_OFF.to_owned()
-        } else {
-            "this server was removed from the catalog".to_owned()
+        ApiError::Conflict(match &instance.custom {
+            Some(custom) => custom_off(&custom.0).to_owned(),
+            None => "this server was removed from the catalog".to_owned(),
         })
     })?;
     if !template.enabled {
@@ -272,12 +360,60 @@ struct CreateInstance {
     custom: Option<CustomServer>,
 }
 
-/// Checks a definition sent by a user, and that this hub accepts them at all.
-fn check_custom(state: &AppState, custom: &CustomServer) -> Result<(), ApiError> {
-    if !state.config.settings.catalog.allow_custom_servers {
-        return Err(ApiError::BadRequest(CUSTOM_SERVERS_OFF.to_owned()));
+fn custom_off(custom: &CustomServer) -> &'static str {
+    match custom {
+        CustomServer::Local(_) => CUSTOM_SERVERS_OFF,
+        CustomServer::Remote(_) => CUSTOM_REMOTES_OFF,
     }
-    custom.validate().map_err(ApiError::BadRequest)
+}
+
+/// Checks a definition sent by a user, and that this hub accepts its kind at all.
+pub(super) async fn check_custom(
+    state: &AppState,
+    custom: &CustomServer,
+) -> Result<ServerTemplate, ApiError> {
+    if !state.allows_custom(custom) {
+        return Err(ApiError::BadRequest(custom_off(custom).to_owned()));
+    }
+    custom.validate().map_err(ApiError::BadRequest)?;
+    let template = custom.to_template(0).map_err(ApiError::BadRequest)?;
+    if let Some(remote) = template.remote() {
+        if remote.is_hub(&state.config.public_url) {
+            return Err(ApiError::BadRequest(
+                "the URL points at this hub".to_owned(),
+            ));
+        }
+        net_guard::check_url(&remote.url, &state.config.settings.network)
+            .await
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    }
+    Ok(template)
+}
+
+/// Installs a custom local server under its instance's id. A remote one needs nothing.
+async fn install_definition(
+    state: &AppState,
+    custom: &CustomServer,
+    instance_id: i64,
+) -> Result<(), ApiError> {
+    let template = custom
+        .to_template(instance_id)
+        .map_err(ApiError::BadRequest)?;
+    if let Some(local) = template.local() {
+        state
+            .install_custom(local)
+            .await
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    }
+    Ok(())
+}
+
+/// What the audit trail says about a definition.
+fn definition_detail(custom: &CustomServer) -> serde_json::Value {
+    match custom {
+        CustomServer::Local(local) => json!({ "package": local.package }),
+        CustomServer::Remote(remote) => json!({ "remote_url": remote.url }),
+    }
 }
 
 async fn create_instance(
@@ -291,7 +427,7 @@ async fn create_instance(
             id.as_str()
         }
         (None, Some(custom)) => {
-            check_custom(&state, custom)?;
+            check_custom(&state, custom).await?;
             CUSTOM_SERVER_ID
         }
         _ => return Err(ApiError::BadRequest("unknown server".to_owned())),
@@ -314,12 +450,11 @@ async fn create_instance(
     let mut detail = json!({ "server_id": instance.server_id, "slug": instance.slug });
     if let Some(custom) = &request.custom {
         // Installed after the insert, as its directory is named after the instance id.
-        if let Err(error) = state.install_custom(&custom.to_template(instance.id)).await {
+        if let Err(error) = install_definition(&state, custom, instance.id).await {
             db::instances::delete(&state.pool, session.user_id, instance.id).await?;
-            return Err(ApiError::BadRequest(error.to_string()));
+            return Err(error);
         }
-        detail["custom"] = json!(true);
-        detail["package"] = json!(custom.package);
+        detail["custom"] = definition_detail(custom);
     }
     audit::record(
         &state.pool,
@@ -407,13 +542,16 @@ async fn update_custom(
             "only a custom instance has a definition to change".to_owned(),
         ));
     };
-    check_custom(state, custom)?;
+    let (CustomServer::Local(current), CustomServer::Local(new)) = (&current.0, custom) else {
+        // Otherwise a stolen web session could send a saved token to another server.
+        return Err(ApiError::BadRequest(
+            "a remote server's address can't be changed; add it again instead".to_owned(),
+        ));
+    };
+    check_custom(state, custom).await?;
     state.supervisor.stop_instance(id);
-    if current.0.runtime != custom.runtime || current.0.package != custom.package {
-        state
-            .install_custom(&custom.to_template(id))
-            .await
-            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    if current.runtime != new.runtime || current.package != new.package {
+        install_definition(state, custom, id).await?;
     }
     db::instances::update_custom(&state.pool, session.user_id, id, custom).await?;
     audit::record(
@@ -421,7 +559,7 @@ async fn update_custom(
         Some(session.user_id),
         Some(id),
         "custom_server_updated",
-        Some(json!({ "package": custom.package })),
+        Some(definition_detail(custom)),
     )
     .await;
     Ok(())
@@ -544,6 +682,12 @@ async fn start_instance(
             missing.join(", ")
         )));
     }
+    let uses_oauth = template
+        .remote()
+        .is_some_and(|server| server.auth == RemoteAuth::Oauth);
+    if uses_oauth && db::connections::get(&state.pool, id).await?.is_none() {
+        return Err(ApiError::Conflict("connect this server first".to_owned()));
+    }
     db::instances::set_enabled(&state.pool, session.user_id, id, true).await?;
     db::instances::clear_secrets_reset(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -575,8 +719,8 @@ async fn restart_instance(
 struct StatusResponse {
     enabled: bool,
     needs_attention: Option<String>,
-    mode: Option<ServerMode>,
-    runtime: Option<RuntimeKind>,
+    #[serde(flatten)]
+    source: Source,
     live_processes: usize,
     last_exit: Option<String>,
     output_tail: String,
@@ -593,8 +737,7 @@ async fn instance_status(
     let template = template.as_deref();
     Ok(Json(StatusResponse {
         enabled: instance.enabled,
-        mode: template.map(|server| server.mode),
-        runtime: template.map(|server| server.runtime),
+        source: template.map(Source::from).unwrap_or_default(),
         needs_attention: instance.needs_attention,
         live_processes: status.live_processes,
         last_exit: status.last_exit,

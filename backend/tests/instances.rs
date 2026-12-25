@@ -150,9 +150,12 @@ async fn catalog_lists_servers(pool: PgPool) {
         catalog[0],
         json!({
             "id": "demo",
+            "type": "local",
             "mode": "stdio",
             "runtime": "bun",
             "package": "demo@1.0.0",
+            "remote_url": null,
+            "auth": null,
             "env": [
                 {
                     "name": "BASE_URL",

@@ -202,6 +202,19 @@ pub async fn reset_password(
     .execute(&mut *transaction)
     .await?;
     sqlx::query!(
+        "DELETE FROM instance_connections
+         WHERE instance_id IN (SELECT id FROM instances WHERE user_id = $1)",
+        user_id,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM connection_attempts WHERE user_id = $1",
+        user_id
+    )
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query!(
         "UPDATE instances
          SET enabled = false, needs_attention = 'secrets_reset', updated_at = now()
          WHERE user_id = $1",

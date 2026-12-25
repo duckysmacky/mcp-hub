@@ -3,9 +3,11 @@
 
 mod auth;
 mod http;
+mod relay;
+mod remote;
 mod stdio;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 
 use axum::{
     Json, Router,
@@ -21,7 +23,7 @@ use crate::{
     app_state::AppState,
     audit,
     bridge::{json_rpc_error, tools::ToolSummary},
-    catalog::{ServerMode, ServerTemplate, install::ResolvedServer},
+    catalog::{Backend, LocalServer, ServerMode, ServerTemplate, install::ResolvedServer},
     crypto, db,
     db::instances::Instance,
     error::ApiError,
@@ -178,6 +180,14 @@ async fn resolve<'a>(
 }
 
 impl Target<'_> {
+    fn initialize_timeout(&self) -> Duration {
+        Duration::from_secs(self.state.config.settings.limits.initialize_timeout_secs)
+    }
+
+    fn request_timeout(&self) -> Duration {
+        Duration::from_secs(self.state.config.settings.limits.request_timeout_secs)
+    }
+
     async fn audit(&self, event: &str, detail: Option<Value>) {
         audit::record(
             &self.state.pool,
@@ -204,17 +214,23 @@ impl Target<'_> {
         Ok(values)
     }
 
-    /// Checks that nothing required is missing, and re-checks URL values because DNS may
-    /// have changed since they were saved. The reason is for the client: never a value.
-    async fn check_values(&self, values: &[EnvValue]) -> Result<(), String> {
+    /// Checks that nothing required is missing. The reason is for the client: never a value.
+    fn check_required(&self, values: &[EnvValue]) -> Result<(), String> {
         let set_vars = values.iter().map(|(name, _)| name.as_str()).collect();
         let missing = self.template.missing_required(&set_vars);
-        if !missing.is_empty() {
-            return Err(format!(
-                "this instance is missing required values: {}",
-                missing.join(", ")
-            ));
+        if missing.is_empty() {
+            return Ok(());
         }
+        Err(format!(
+            "this instance is missing required values: {}",
+            missing.join(", ")
+        ))
+    }
+
+    /// Like [`Self::check_required`], and re-checks URL values because DNS may have changed
+    /// since they were saved.
+    async fn check_values(&self, values: &[EnvValue]) -> Result<(), String> {
+        self.check_required(values)?;
         for (name, value) in values {
             net_guard::check_env_value(value, &self.state.config.settings.network)
                 .await
@@ -225,17 +241,17 @@ impl Target<'_> {
 
     /// What to run. A custom server installs now if it has to, so the error is for the client,
     /// who is that server's owner: it says why their package can't be installed.
-    async fn resolved_server(&self) -> Result<ResolvedServer, String> {
+    async fn resolved_server(&self, server: &LocalServer) -> Result<ResolvedServer, String> {
         if self.instance.custom.is_some() {
             return self
                 .state
-                .resolved_custom(&self.template)
+                .resolved_custom(server)
                 .await
                 .map_err(|error| error.to_string());
         }
         self.state
             .bin_scripts
-            .get(&self.template.id)
+            .get(&server.id)
             .cloned()
             .ok_or_else(|| "this server is not installed".to_owned())
     }
@@ -311,7 +327,10 @@ async fn handle_post(
                 "initialize must not carry an Mcp-Session-Id",
             ));
         }
-        crate::bridge::strip_client_capabilities(&mut message);
+        // A relay to a remote server can carry the server's questions back to the client.
+        if target.template.local().is_some() {
+            crate::bridge::strip_client_capabilities(&mut message);
+        }
     }
     tracing::info!(
         user_id = target.auth.user_id,
@@ -343,9 +362,12 @@ async fn handle_post(
         }
         target.audit("tool_call", detail).await;
     }
-    match target.template.mode {
-        ServerMode::Stdio => stdio::post(&target, &headers, kind, message).await,
-        ServerMode::Http => http::post(&target, &headers, kind, message).await,
+    match &target.template.backend {
+        Backend::Remote(server) => remote::post(&target, server, &headers, kind, message).await,
+        Backend::Local(server) => match server.mode {
+            ServerMode::Stdio => stdio::post(&target, server, &headers, kind, message).await,
+            ServerMode::Http => http::post(&target, server, &headers, kind, message).await,
+        },
     }
 }
 
@@ -355,9 +377,12 @@ async fn handle_get(
     headers: HeaderMap,
 ) -> Result<Response, McpError> {
     let target = resolve(&state, &headers, &slug).await?;
-    match target.template.mode {
-        ServerMode::Stdio => stdio::get(&target, &headers),
-        ServerMode::Http => http::get(&target, &headers).await,
+    match &target.template.backend {
+        Backend::Remote(server) => remote::get(&target, server, &headers).await,
+        Backend::Local(server) => match server.mode {
+            ServerMode::Stdio => stdio::get(&target, &headers),
+            ServerMode::Http => http::get(&target, server, &headers).await,
+        },
     }
 }
 
@@ -367,9 +392,12 @@ async fn handle_delete(
     headers: HeaderMap,
 ) -> Result<Response, McpError> {
     let target = resolve(&state, &headers, &slug).await?;
-    match target.template.mode {
-        ServerMode::Stdio => stdio::delete(&target, &headers),
-        ServerMode::Http => http::delete(&target, &headers).await,
+    match &target.template.backend {
+        Backend::Remote(server) => remote::delete(&target, server, &headers).await,
+        Backend::Local(server) => match server.mode {
+            ServerMode::Stdio => stdio::delete(&target, &headers),
+            ServerMode::Http => http::delete(&target, server, &headers).await,
+        },
     }
 }
 

@@ -1,3 +1,4 @@
+pub mod connections;
 pub mod instances;
 pub mod invites;
 pub mod oauth;

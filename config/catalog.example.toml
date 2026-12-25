@@ -139,3 +139,29 @@ required    = false
 #   mode    = "stdio"
 #   runtime = "binary"
 #   package = "/opt/mcp/my-server" # an absolute path, or a name to find on PATH
+
+
+
+# A server hosted by someone else. The hub only passes requests on, so there is nothing to run,
+# install or lock. With "oauth", each user logs in at the service from their instance page.
+
+[[server]]
+id   = "linear"
+type = "remote"
+url  = "https://mcp.linear.app/mcp"
+auth = "oauth"
+
+# Services without an OAuth login for the hub take a token in a header instead.
+
+[[server]]
+id      = "github"
+type    = "remote"
+url     = "https://api.githubcopilot.com/mcp/"
+headers = { Authorization = "Bearer {GITHUB_TOKEN}" }
+
+[[server.env]]
+name        = "GITHUB_TOKEN"
+description = "A GitHub personal access token"
+type        = "string"
+secret      = true
+required    = true

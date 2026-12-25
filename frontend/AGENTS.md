@@ -51,7 +51,7 @@ frontend/src/
     ├── +layout.svelte / +layout.ts   # styles, ssr = false, auth guard
     ├── (app)/                        # signed-in pages, inside the nav
     │   ├── instances/                # list
-    │   ├── instances/new/            # pick server or define a custom one -> slug
+    │   ├── instances/new/            # pick server, define a custom one or paste a remote URL -> slug
     │   ├── instances/[id]/           # env, start/stop/restart, status, tool filter, settings, connection URL
     │   ├── clients/                  # connected clients (grants), revoke
     │   └── settings/                 # change password, theme, language
@@ -94,6 +94,7 @@ If the user isn't logged in, send them to `/login?next=/consent?request=...` and
 - Status comes from `/api/instances/{id}/status`: enabled/disabled, live process count, last exit, recent stderr (already redacted by the backend). Poll gently (every 5 s while the page is visible), and don't poll in background tabs. Unsaved form edits must survive a poll.
 - Start / Stop / Restart map to enable / disable (kills sessions) / kill all sessions. Ask for confirmation before Stop and Restart, because they drop live agent connections. The same goes for renaming, which stops running processes too.
 - A custom instance also has an editable definition panel (`CustomServerPanel`). Saving asks for confirmation, because it stops running processes.
+- A remote server has no process: Restart, the output panel and the process rows are hidden, and an enabled one reads `READY`. One with an OAuth login gets `ConnectionPanel`. **Connect** leaves for the service's page and comes back to the instance with `?connection=<result>`, which the `(app)` layout turns into a toast.
 - The tool filter saves on click, needs no restart, and is empty until a connected client has listed tools.
 
 ### Connected clients

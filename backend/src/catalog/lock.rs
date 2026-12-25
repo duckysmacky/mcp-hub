@@ -69,7 +69,7 @@ impl CatalogLock {
 
     /// Loads the lockfile, refusing unless it covers every enabled server exactly.
     pub fn load_verified(catalog: &Catalog, path: &Path) -> Result<Self, LockError> {
-        if !catalog.servers().any(|server| server.enabled) {
+        if catalog.local_servers().next().is_none() {
             return Ok(Self::default());
         }
         let lock = Self::read(path)?.ok_or_else(|| LockError::Missing(path.to_owned()))?;
@@ -84,7 +84,9 @@ impl CatalogLock {
         let mut lock = Self::read(path)?.unwrap_or_default();
         lock.server.retain(|id, locked| {
             let matches = catalog.get(id).is_none_or(|server| {
-                locked.package == server.package && locked.runtime == server.runtime
+                server.local().is_some_and(|local| {
+                    locked.package == local.package && locked.runtime == local.runtime
+                })
             });
             if !matches {
                 tracing::warn!(server = %id, "ignoring a stale lockfile entry");
@@ -119,7 +121,7 @@ impl CatalogLock {
     }
 
     fn verify(&self, catalog: &Catalog) -> Result<(), LockError> {
-        for server in catalog.servers().filter(|server| server.enabled) {
+        for server in catalog.local_servers() {
             let locked = self.get(&server.id).ok_or_else(|| LockError::NotLocked {
                 server: server.id.clone(),
             })?;

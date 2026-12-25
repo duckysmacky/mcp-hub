@@ -41,6 +41,9 @@ pub async fn run_once(pool: &PgPool, audit_retention_days: u32) -> Result<(), sq
     sqlx::query!("DELETE FROM web_sessions WHERE expires_at < now()")
         .execute(pool)
         .await?;
+    sqlx::query!("DELETE FROM connection_attempts WHERE expires_at < now()")
+        .execute(pool)
+        .await?;
     sqlx::query!("DELETE FROM invites WHERE used_at IS NULL AND expires_at < now()")
         .execute(pool)
         .await?;

@@ -1,6 +1,6 @@
 # Backend - Agent Guide
 
-A single Rust binary (`mcp-hub`) that is everything server-side: web UI API, OAuth authorization server, MCP resource server, process supervisor, and static file host for the built frontend.
+A single Rust binary (`mcp-hub`) that is everything server-side: web UI API, OAuth authorization server, MCP resource server, relay and OAuth client for remote servers, process supervisor, and static file host for the built frontend.
 
 Read the root `AGENTS.md` first. This file only adds backend-specific rules.
 
@@ -37,8 +37,10 @@ backend/src/
 ├── crypto/            # DEK generation, wrap/unwrap, env value encrypt/decrypt, token hashing
 ├── auth/              # users, sign-up modes, password login and change, web sessions (cookie), extractors
 ├── oauth/             # authorization server: metadata, register (DCR), authorize, token, revoke
-├── mcp/               # /mcp/{slug} handlers (POST/GET/DELETE), protected resource metadata
-├── bridge/            # stdio <-> JSON-RPC session (BridgeSession), http-mode upstream proxy, tool filter
+├── mcp/               # /mcp/{slug} handlers (POST/GET/DELETE), protected resource metadata; stdio.rs, http.rs, remote.rs per backend, relay.rs shared by the last two
+├── connect/           # the hub as an OAuth client of remote servers: discovery, registration, login, refresh
+├── outbound.rs        # HTTP clients for remote servers, with the address check inside the resolver
+├── bridge/            # stdio <-> JSON-RPC session (BridgeSession), http-mode upstream, remote sessions, tool filter
 ├── supervisor/        # session registry, limits, idle reaper, restart/stop, stderr ring buffers
 ├── process/           # building the child Command: env_clear, allowed env, cwd, process group, pdeathsig
 ├── net_guard/         # URL/host validation against loopback/private/link-local ranges
@@ -57,8 +59,9 @@ GET    /health
 GET    /.well-known/oauth-authorization-server
 GET    /.well-known/oauth-protected-resource/mcp/{slug}
 GET    /oauth/authorize            POST /oauth/token   POST /oauth/register   POST /oauth/revoke
+GET    /oauth/callback             # end of a login at a remote server
 POST   /mcp/{slug}                 GET  /mcp/{slug}    DELETE /mcp/{slug}
-/api/auth/*  /api/catalog  /api/instances/*  /api/grants/*  /api/oauth/pending/*
+/api/auth/*  /api/catalog  /api/instances/*  /api/remote/check  /api/grants/*  /api/oauth/pending/*
 /*                                  # SPA static files, index.html fallback
 ```
 
@@ -102,6 +105,7 @@ POST   /mcp/{slug}                 GET  /mcp/{slug}    DELETE /mcp/{slug}
 - **Unit tests** next to the code (`#[cfg(test)]`). Required for `crypto`, `net_guard`, `catalog` validation, and env key validation.
 - **Integration tests** in `tests/` start the real router against a fresh Postgres database per test (`#[sqlx::test]`).
 - **Running tests.** Integration tests need Postgres (`docker compose up -d --wait database`) and `DATABASE_URL` from `.env`. A plain `cargo test` rebuilds the fake server; before a filtered run such as `cargo test --test mcp_stdio`, run `cargo build --example fake_mcp`, or it uses a stale binary.
+- **Fake remote server.** `tests/common/remote.rs` is an in-process MCP server with its own OAuth service, for remote servers and logins.
 - **Fake MCP server.** `tests/fixtures/fake_mcp/` is a small Rust binary speaking stdio MCP (initialize, tools/list, tools/call echo, a deliberate crash, a slow call, an over-long line, stderr spam). Bridge tests use it, so the suite never needs Bun, Node, or the network.
 - OAuth tests cover the full flow: register, authorize, consent, token, refresh rotation, refresh reuse detection, audience mismatch, and PKCE failure.
 
@@ -110,7 +114,7 @@ POST   /mcp/{slug}                 GET  /mcp/{slug}    DELETE /mcp/{slug}
 - [ ] Does any new code path accept an id (session, instance, grant, client) from a request? Is ownership checked against the authenticated user?
 - [ ] Could a secret, token, or decrypted value end up in a log, error, panic message, or API response?
 - [ ] Does any new child process go through `process::build_child_command`?
-- [ ] Does any new URL or host coming from a user go through `net_guard`?
+- [ ] Does any new URL or host coming from a user go through `net_guard`, and any request the hub makes itself through `outbound`?
 - [ ] Are new limits (body size, line length, timeouts, counts) bounded?
 - [ ] Can a new unauthenticated or password-checking route be flooded? Add it to `[rate_limits]`.
 - [ ] Does a new action belong in the audit trail? Record names and ids, never values.

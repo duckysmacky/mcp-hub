@@ -35,6 +35,7 @@ export const en = {
 	},
 	status: {
 		RUNNING: 'RUNNING',
+		READY: 'READY',
 		IDLE: 'IDLE',
 		STOPPED: 'STOPPED',
 		'NEEDS ATTENTION': 'NEEDS ATTENTION',
@@ -128,6 +129,63 @@ export const en = {
 		saveDetail: 'Running processes stop, and a changed package is installed again.',
 		saved: 'Definition saved'
 	},
+	remote: {
+		option: 'remote server by URL',
+		warningTag: 'Runs elsewhere',
+		warningLead: 'A remote server sees every request your apps send it.',
+		warningBody:
+			'Its answers reach your agents and can try to mislead them. Add only services you trust.',
+		url: 'Server URL',
+		urlHelp: "The service's MCP address, without a query string. It can't be changed later.",
+		checking: 'Checking how this server logs in.',
+		checkUnclear: "The hub couldn't tell how this server logs in. Pick it yourself.",
+		loginLabel: 'Login',
+		loginUnset: 'Choose',
+		loginRequired: 'Choose how this server logs in.',
+		login: { oauth: 'OAuth login', token: 'access token', none: 'none' },
+		loginHelp: {
+			oauth: 'You log in at the service after creating the instance.',
+			token: 'Sent with every request. Create one in the service’s own settings.',
+			none: 'Requests are sent without credentials.'
+		},
+		header: 'Header',
+		headerHelp:
+			'Authorization sends "Bearer" and the token. Any other header sends just the token.',
+		token: 'Access token',
+		tokenNotSaved: (reason: string) => `The instance was created without its token: ${reason}`,
+		meta: (host: string) => `remote: ${host}`,
+		kvType: 'Type',
+		typeRemote: 'remote',
+		kvAddress: 'Address',
+		panel: 'Service login',
+		kvState: 'State',
+		kvService: 'Login service',
+		kvSince: 'Connected',
+		state: {
+			not_connected: 'NOT CONNECTED',
+			connected: 'CONNECTED',
+			reconnect_required: 'RECONNECT'
+		},
+		connectHelp: 'Log in at the service once. Every app you connect here then uses that login.',
+		connectedHelp:
+			'Reconnect to log in with another account or workspace. The current login stays until the new one works.',
+		connect: 'Connect',
+		connecting: 'Connecting',
+		reconnect: 'Reconnect',
+		disconnect: 'Disconnect',
+		disconnectTitle: 'Disconnect from the service?',
+		disconnectDetail:
+			"The hub forgets this login and the instance stops. To end the access itself, also remove the hub in the service's own settings.",
+		disconnected: 'Disconnected',
+		reconnectLead: 'The login at the service has expired.',
+		reconnectBody: 'Reconnect to let your apps use this server again.',
+		result: {
+			connected: 'Connected. Start the instance if it is stopped.',
+			denied: 'The login was cancelled at the service.',
+			failed: 'The service did not complete the login. Try again.',
+			expired: 'That login attempt has expired. Start it again from the instance.'
+		}
+	},
 	instance: {
 		label: 'Instance',
 		metaCatalog: (id: string) => `catalog: ${id}`,
@@ -148,6 +206,7 @@ export const en = {
 		customDisabledLead: 'The operator has turned custom servers off.',
 		customDisabledBody:
 			"This one can't start until they turn them back on. You can still delete it.",
+		customRemoteDisabledLead: 'The operator has turned remote servers by URL off.',
 		secretsResetLead: 'Your saved secrets were deleted.',
 		secretsResetBody:
 			'The operator reset your password, which erases them. Set them again, then start the instance.',
@@ -189,6 +248,7 @@ export const en = {
 	},
 	env: {
 		heading: 'Environment variables',
+		headingRemote: 'Credentials',
 		hint: 'secrets are write-only',
 		required: 'Required',
 		optional: 'Optional',
@@ -211,6 +271,7 @@ export const en = {
 		removed: (name: string) => `${name} removed`,
 		removeTitle: (name: string) => `Remove ${name}?`,
 		removeDetail: 'Its value is deleted. Running processes keep their copy until they restart.',
+		removeDetailRemote: 'Its value is deleted and no longer sent to the server.',
 		removeAction: 'Remove variable',
 		restart: 'Restart'
 	},

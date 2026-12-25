@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { api, messageOf } from '#lib/api/client.ts';
-	import type { CustomServer, InstanceStatus, ToolStatus } from '#lib/api/types.ts';
+	import type { CustomLocal, InstanceStatus, ToolStatus } from '#lib/api/types.ts';
 	import Banner from '#lib/components/Banner.svelte';
 	import Button from '#lib/components/Button.svelte';
 	import ClientGuides from '#lib/components/ClientGuides.svelte';
 	import CodeBlock from '#lib/components/CodeBlock.svelte';
+	import ConnectionPanel from '#lib/components/ConnectionPanel.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CustomServerPanel from '#lib/components/CustomServerPanel.svelte';
 	import EnvVars from '#lib/components/EnvVars.svelte';
@@ -13,6 +14,7 @@
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import ToolFilter from '#lib/components/ToolFilter.svelte';
+	import { loginKind } from '#lib/custom-server.ts';
 	import { failedExit, statusLabel } from '#lib/status.ts';
 	import { toasts } from '#lib/toasts.svelte.ts';
 	import { goto, invalidateAll } from '$app/navigation';
@@ -21,7 +23,8 @@
 
 	const STATUS_POLL_MS = 5000;
 
-	type Action = 'start' | 'stop' | 'restart' | 'delete' | 'rename' | 'definition';
+	type Action =
+		'start' | 'stop' | 'restart' | 'delete' | 'rename' | 'definition' | 'connect' | 'disconnect';
 	type Confirmation = {
 		name: Action;
 		title: string;
@@ -37,6 +40,8 @@
 	const instance = $derived(data.instance);
 	const server = $derived(data.servers.find((candidate) => candidate.id === instance.server_id));
 	const path = $derived(`/instances/${instance.id}`);
+	const specs = $derived(instance.custom?.env ?? server?.env ?? []);
+	const isRemote = $derived((instance.type ?? instance.custom?.type) === 'remote');
 
 	let status = $derived<InstanceStatus>(data.status);
 	const label = $derived(statusLabel(status, instance.missing_required));
@@ -91,6 +96,28 @@
 
 	const start = () => act('start', () => api.post(`${path}/start`));
 
+	const connect = () =>
+		act('connect', async () => {
+			const { authorize_url } = await api.post<{ authorize_url: string }>(`${path}/connect`);
+			// This leaves the site on purpose, for the service's own login page.
+			window.location.assign(authorize_url);
+			// Stays busy until the browser has left.
+			await new Promise(() => {});
+		});
+
+	function askToDisconnect() {
+		confirmation = {
+			name: 'disconnect',
+			title: i18n.t.remote.disconnectTitle,
+			detail: i18n.t.remote.disconnectDetail,
+			action: i18n.t.remote.disconnect,
+			run: async () => {
+				await api.delete(`${path}/connection`);
+				toasts.show('ok', i18n.t.remote.disconnected);
+			}
+		};
+	}
+
 	function askToStop() {
 		confirmation = {
 			name: 'stop',
@@ -139,7 +166,7 @@
 		}
 	}
 
-	function askToSaveDefinition(custom: CustomServer) {
+	function askToSaveDefinition(custom: CustomLocal) {
 		confirmation = {
 			name: 'definition',
 			title: i18n.t.custom.saveTitle,
@@ -166,6 +193,9 @@
 	}
 </script>
 
+<!-- Going back from the service's login page can restore this one as it was left. -->
+<svelte:window onpageshow={(event) => event.persisted && (pendingAction = null)} />
+
 <svelte:head>
 	<title>{instance.slug} - MCP Hub</title>
 </svelte:head>
@@ -181,6 +211,10 @@
 		<h1 class="cb-page-title">{instance.slug}</h1>
 		<div class="cb-meta">
 			<span>{instance.custom ? t.metaCustom : t.metaCatalog(instance.server_id)}</span>
+			{#if instance.remote_url}
+				<span class="cb-meta-sep">|</span>
+				<span>{i18n.t.remote.meta(new URL(instance.remote_url).host)}</span>
+			{/if}
 			{#if status.mode}
 				<span class="cb-meta-sep">|</span>
 				<span>{t.metaMode(status.mode)}</span>
@@ -195,9 +229,11 @@
 		<StatusBadge status={label} />
 		{#if !cannotStart}
 			{#if status.enabled}
-				<Button busy={pendingAction === 'restart'} onclick={askToRestart}>
-					{pendingAction === 'restart' ? t.restarting : t.restart}
-				</Button>
+				{#if !isRemote}
+					<Button busy={pendingAction === 'restart'} onclick={askToRestart}>
+						{pendingAction === 'restart' ? t.restarting : t.restart}
+					</Button>
+				{/if}
 				<Button variant="danger" busy={pendingAction === 'stop'} onclick={askToStop}>
 					{pendingAction === 'stop' ? t.stopping : t.stop}
 				</Button>
@@ -222,13 +258,18 @@
 	</Banner>
 {:else if instance.needs_attention === 'custom_disabled'}
 	<Banner tone="warn" tag={t.needsAttention}>
-		<strong>{t.customDisabledLead}</strong>
+		<strong>{isRemote ? t.customRemoteDisabledLead : t.customDisabledLead}</strong>
 		{t.customDisabledBody}
 	</Banner>
 {:else if instance.needs_attention === 'secrets_reset'}
 	<Banner tone="warn" tag={t.needsAttention}>
 		<strong>{t.secretsResetLead}</strong>
 		{t.secretsResetBody}
+	</Banner>
+{:else if instance.needs_attention === 'reconnect_required'}
+	<Banner tone="warn" tag={t.needsAttention}>
+		<strong>{i18n.t.remote.reconnectLead}</strong>
+		{i18n.t.remote.reconnectBody}
 	</Banner>
 {/if}
 
@@ -252,12 +293,23 @@
 			<ClientGuides slug={instance.slug} url={instance.url} />
 		</section>
 
-		{#if server || instance.custom || instance.env.length > 0}
+		{#if instance.connection && !cannotStart}
+			<ConnectionPanel
+				connection={instance.connection}
+				isConnecting={pendingAction === 'connect'}
+				isDisconnecting={pendingAction === 'disconnect'}
+				onconnect={connect}
+				ondisconnect={askToDisconnect}
+			/>
+		{/if}
+
+		{#if specs.length > 0 || instance.env.length > 0}
 			<EnvVars
 				instanceId={instance.id}
 				slug={instance.slug}
 				env={instance.env}
-				specs={instance.custom?.env ?? server?.env ?? []}
+				{specs}
+				{isRemote}
 				missingRequired={instance.missing_required}
 				liveProcesses={status.live_processes}
 				onchange={invalidateAll}
@@ -265,7 +317,7 @@
 			/>
 		{/if}
 
-		{#if instance.custom && !cannotStart}
+		{#if instance.custom?.type === 'local' && !cannotStart}
 			{#key JSON.stringify(instance.custom)}
 				<CustomServerPanel
 					custom={instance.custom}
@@ -313,30 +365,43 @@
 					<dt>{t.kvStatus}</dt>
 					<dd><StatusBadge status={label} /></dd>
 				</div>
-				<div class="cb-kv">
-					<dt>{t.kvMode}</dt>
-					<dd>{status.mode ?? '-'}</dd>
-				</div>
-				<div class="cb-kv">
-					<dt>{t.kvRuntime}</dt>
-					<dd>{status.runtime ?? '-'}</dd>
-				</div>
-				<div class="cb-kv">
-					<dt>{t.kvPackage}</dt>
-					<dd>{instance.package ?? '-'}</dd>
-				</div>
-				<div class="cb-kv">
-					<dt>{t.kvProcesses}</dt>
-					<dd>{t.liveCount(status.live_processes)}</dd>
-				</div>
-				<div class={['cb-kv', lastFailure && 'cb-kv--err']}>
-					<dt>{t.kvLastExit}</dt>
-					<dd>{status.last_exit ?? '-'}</dd>
-				</div>
+				{#if isRemote}
+					<div class="cb-kv">
+						<dt>{i18n.t.remote.kvAddress}</dt>
+						<dd>{instance.remote_url ?? '-'}</dd>
+					</div>
+					<div class="cb-kv">
+						<dt>{i18n.t.remote.loginLabel}</dt>
+						<dd>{i18n.t.remote.login[loginKind(instance.auth, specs)]}</dd>
+					</div>
+				{:else}
+					<div class="cb-kv">
+						<dt>{t.kvMode}</dt>
+						<dd>{status.mode ?? '-'}</dd>
+					</div>
+					<div class="cb-kv">
+						<dt>{t.kvRuntime}</dt>
+						<dd>{status.runtime ?? '-'}</dd>
+					</div>
+					<div class="cb-kv">
+						<dt>{t.kvPackage}</dt>
+						<dd>{instance.package ?? '-'}</dd>
+					</div>
+					<div class="cb-kv">
+						<dt>{t.kvProcesses}</dt>
+						<dd>{t.liveCount(status.live_processes)}</dd>
+					</div>
+					<div class={['cb-kv', lastFailure && 'cb-kv--err']}>
+						<dt>{t.kvLastExit}</dt>
+						<dd>{status.last_exit ?? '-'}</dd>
+					</div>
+				{/if}
 			</dl>
 		</section>
 
-		<LogPanel output={status.output_tail} />
+		{#if !isRemote}
+			<LogPanel output={status.output_tail} />
+		{/if}
 	</div>
 </div>
 

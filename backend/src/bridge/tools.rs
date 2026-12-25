@@ -47,7 +47,7 @@ fn bounded(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-/// A `tools/list` response's SSE stream, filtered event by event.
+/// An SSE stream that may hold a tool list, filtered event by event.
 pub struct SseToolFilter {
     buffer: Vec<u8>,
     disabled: Vec<String>,
@@ -109,7 +109,8 @@ impl SseToolFilter {
                 None => {}
             }
         }
-        if data.is_empty() {
+        // Servers send empty events to give a stream an id to resume from.
+        if data.iter().all(|line| line.is_empty()) {
             return (event.to_vec(), None);
         }
         // Can't be read, so it can't be checked: drop it rather than risk passing a list.

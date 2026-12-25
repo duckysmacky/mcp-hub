@@ -4,12 +4,24 @@
 	import Button from '#lib/components/Button.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { toasts } from '#lib/toasts.svelte.ts';
+	import { afterNavigate, goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
+
+	// Connecting to a remote server ends here, on a redirect that names the result.
+	afterNavigate(async () => {
+		const result = page.url.searchParams.get('connection');
+		const messages: Record<string, string> = i18n.t.remote.result;
+		if (result && Object.hasOwn(messages, result)) {
+			toasts.show(result === 'connected' ? 'ok' : 'err', messages[result] ?? '');
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- it's the same page
+			await goto(page.url.pathname, { replaceState: true });
+		}
+	});
 
 	const inSection = (section: string) => page.url.pathname.startsWith(section);
 

@@ -2,6 +2,8 @@
 //! fields the hub needs are read, so new protocol methods and fields pass through.
 
 pub mod http;
+pub mod remote;
+pub mod sessions;
 pub mod stdio;
 pub mod tools;
 

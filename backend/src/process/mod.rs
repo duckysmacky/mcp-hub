@@ -24,7 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::catalog::{ServerMode, ServerTemplate};
+use crate::catalog::ServerTemplate;
 
 /// The only `PATH` a child ever sees; user values can't change it.
 pub const GATEWAY_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -90,10 +90,12 @@ pub fn build_child_command(spec: &ChildSpec<'_>) -> Command {
 /// Picks the values a child may have in its env: only vars the catalog still lists,
 /// and in `http` mode never a var that is sent as a request header.
 pub fn declared_process_env(template: &ServerTemplate, values: Vec<EnvValue>) -> Vec<EnvValue> {
-    let header_vars: HashSet<&str> = match (template.mode, &template.http) {
-        (ServerMode::Http, Some(http)) => http.header_vars(),
-        _ => HashSet::new(),
-    };
+    // Only `http` mode has these settings: the catalog refuses them otherwise.
+    let header_vars: HashSet<&str> = template
+        .local()
+        .and_then(|local| local.http.as_ref())
+        .map(|http| http.header_vars())
+        .unwrap_or_default();
     values
         .into_iter()
         .filter(|(name, _)| {

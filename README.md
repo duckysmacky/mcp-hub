@@ -36,7 +36,9 @@ A self-hosted, multi-user gateway that turns MCP servers into remote endpoints y
     - [The lockfile](#the-lockfile)
     - [HTTP mode](#http-mode)
     - [Native binaries](#native-binaries)
+    - [Remote servers](#remote-servers)
     - [Custom servers](#custom-servers)
+    - [Remote servers by URL](#remote-servers-by-url)
   - [Using the hub](#using-the-hub)
     - [Creating an instance](#creating-an-instance)
     - [Connecting Claude](#connecting-claude)
@@ -48,7 +50,7 @@ A self-hosted, multi-user gateway that turns MCP servers into remote endpoints y
 
 Most MCP servers are local programs that talk over stdio. That works on the one machine they are installed on, and nowhere else: not on your phone, not in claude.ai, and not on a teammate's laptop. Each device needs its own install and its own copy of your credentials.
 
-MCP Hub runs those servers for you on one host and gives each user a remote endpoint:
+MCP Hub runs those servers for you on one host and gives each user a remote endpoint. It does the same for servers that are already hosted elsewhere, such as Linear or GitHub: you log in to each once, on the hub, and every agent uses it from there.
 
 ```
 https://mcp-hub.example.com/mcp/<slug>
@@ -79,6 +81,7 @@ The catalog is a TOML file listing the servers your users may run, and which var
 - **Four runtimes:** Node, Bun, uv for Python, and native binaries
 - **Two modes:** `stdio` runs a process per session, and `http` runs one process per instance that holds no credentials
 - **Typed variables:** strings, numbers, booleans and enums, each optionally required, secret, or in conflict with another
+- **Remote servers** hosted by someone else, with an OAuth login or an access token
 - **A lockfile** recording the whole dependency tree of each server, with hashes
 
 See [Setting up the catalog](#setting-up-the-catalog).
@@ -86,6 +89,8 @@ See [Setting up the catalog](#setting-up-the-catalog).
 ### OAuth and connected apps
 
 The hub is its own OAuth 2.1 authorization server, with discovery, dynamic client registration, and PKCE. MCP clients register themselves, and a user approves each client for one instance on a consent page.
+
+Towards a remote server the hub is the client instead: you log in at the service once, the hub keeps the tokens encrypted and refreshes them, and no agent ever sees them.
 
 Every approval is listed on the **Clients** page and can be revoked at any time. Revoking one stops that app's access to that instance, and leaves the others alone.
 
@@ -430,11 +435,54 @@ The file must be executable, and must be mounted when you generate the lock. Rep
 
 The image is based on Debian with glibc 2.41. A static binary works as it is. If yours needs other shared libraries, build your own image with `FROM ghcr.io/duckysmacky/mcp-hub`.
 
+### Remote servers
+
+Some services host their own MCP server. `type = "remote"` puts one behind the hub: requests are passed on with the user's own credentials, and nothing is installed or run.
+
+```toml
+[[server]]
+id   = "linear"
+type = "remote"
+url  = "https://mcp.linear.app/mcp"
+auth = "oauth"
+
+[[server]]
+id      = "github"
+type    = "remote"
+url     = "https://api.githubcopilot.com/mcp/"
+headers = { Authorization = "Bearer {GITHUB_TOKEN}" }
+
+[[server.env]]
+name     = "GITHUB_TOKEN"
+required = true
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `type` | yes | `remote`. Without it an entry is `local`, and has the fields described above |
+| `url` | yes | The server's MCP address. Only the catalog may use `http`, an internal address, or a query string here |
+| `auth` | no | `oauth` for a login at the service, or `none` (the default) |
+| `headers` | no | Headers with the user's values, as in [HTTP mode](#http-mode). Every `[[server.env]]` must be used in one |
+
+With `auth = "oauth"`, each user presses **Connect** on their instance page and logs in at the service. The service has to let apps register themselves, as Linear, Notion, Plane, Sentry and Atlassian do. GitHub doesn't, so it takes a token.
+
+Remote entries aren't part of the lockfile. Three things to know about them:
+
+- The service sees every request sent to it, and its answers reach the agent as they are. Only add services you trust
+- The hub can only refresh a login while handling its user's own request. One left unused for longer than the service allows has to be reconnected on the instance page
+- The client and the service agree on the MCP version between themselves, so an old client may not work with a service that only speaks a newer one
+
 ### Custom servers
 
 With `catalog.allow_custom_servers = true`, users can define their own servers on their instances: any runtime, package, and variables. Versions must still be exact and install scripts stay off, but there's no lock.
 
 **Every account on such a hub can run any code as the hub's user, including reaching the database credentials and every user's stored values.** Every account is effectively equal to the operator. It's meant for single-user hubs and groups who would give each other shell access anyway. Keep `signup` on `invite-only` or `disabled`, and never turn this on for a hub with users you don't fully trust.
+
+### Remote servers by URL
+
+With `catalog.allow_custom_remotes = true`, users can add any remote MCP server by its URL. The hub checks how the server logs its users in, and suggests OAuth, an access token, or no login.
+
+This is separate from custom servers and much safer, since no code of theirs runs on the hub. `https` is required, and addresses on your own network are refused, both when the URL is saved and on every connection. The address can't be changed later, so that nobody with access to a signed-in browser can point a saved token at another server.
 
 ## Using the hub
 
@@ -442,7 +490,7 @@ With `catalog.allow_custom_servers = true`, users can define their own servers o
 
 1. Sign in and choose **New instance**
 2. Pick a server and a slug
-3. Fill in the variables it asks for. Secrets can't be read back later, only replaced
+3. Fill in the variables it asks for, or press **Connect** to log in at a remote service. Secrets can't be read back later, only replaced
 4. Start it, and copy the connection URL from the instance page
 
 The instance page has a **Connect an app** section with these steps ready to copy, already filled in with your slug and URL.
@@ -522,14 +570,14 @@ What the hub does do:
 - Starts each process with a cleared environment, holding only the variables its catalog entry declares, and never builds a shell string
 - Checks ownership against the authenticated user on every MCP request, and answers the same way for a slug that doesn't exist and one that belongs to someone else
 - Never returns a secret through any API, and never logs one
-- Never forwards its own access tokens to an upstream server or third-party API
+- Never forwards its own access tokens to an upstream server or third-party API, and only sends a login to the address it was made for
 - Stores tokens only as SHA-256 hashes
 - Runs in a container with a read-only root, no capabilities, and `no-new-privileges`
 - Limits processes, sessions, spawn rate, request sizes, and login attempts
 
 Two known limits:
 
-- URL checks are validation, not enforcement. A process makes its own connections, so DNS rebinding or a redirect can get past a check made ahead of time
+- URL checks on a variable are validation, not enforcement. A process makes its own connections, so DNS rebinding or a redirect can get past a check made ahead of time
 - There are no memory or CPU limits per process, only caps on how many run
 
 ## Development

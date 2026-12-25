@@ -2,7 +2,6 @@
 //! its env: the hub injects them as request headers on every proxied request.
 
 use std::{
-    collections::{HashSet, VecDeque},
     path::PathBuf,
     process::Stdio,
     sync::{
@@ -20,10 +19,10 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+use super::sessions::RecordedSessions;
 use crate::process::{InstanceOutput, ProcessStop, drain_output};
 
 const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const MAX_RECORDED_SESSIONS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Readiness {
@@ -44,15 +43,6 @@ pub struct UpstreamParams {
     pub start_timeout: Duration,
 }
 
-/// The upstream session ids this hub has seen. Only these may be used by clients.
-// ponytail: a capped FIFO, so a long-lived process can't grow it forever. A session
-// pushed out gets 404 and re-initializes; track upstream expiry if that ever bites.
-#[derive(Default)]
-struct RecordedSessions {
-    ids: HashSet<String>,
-    order: VecDeque<String>,
-}
-
 pub struct UpstreamProcess {
     pub owner_user_id: i64,
     pub instance_id: i64,
@@ -61,7 +51,7 @@ pub struct UpstreamProcess {
     started_at: Instant,
     last_activity: Mutex<Instant>,
     in_flight: Arc<AtomicUsize>,
-    sessions: Mutex<RecordedSessions>,
+    pub sessions: RecordedSessions,
     readiness: watch::Receiver<Readiness>,
     stop: ProcessStop,
 }
@@ -117,7 +107,7 @@ impl UpstreamProcess {
             started_at: now,
             last_activity: Mutex::new(now),
             in_flight: Arc::default(),
-            sessions: Mutex::default(),
+            sessions: RecordedSessions::default(),
             readiness,
             stop,
         }))
@@ -175,39 +165,6 @@ impl UpstreamProcess {
 
     pub fn has_requests_in_flight(&self) -> bool {
         self.in_flight.load(Ordering::SeqCst) > 0
-    }
-
-    pub fn record_session(&self, session_id: &str) {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .expect("no code panics holding this lock");
-        if sessions.ids.insert(session_id.to_owned()) {
-            sessions.order.push_back(session_id.to_owned());
-        }
-        while sessions.order.len() > MAX_RECORDED_SESSIONS {
-            if let Some(oldest) = sessions.order.pop_front() {
-                sessions.ids.remove(&oldest);
-            }
-        }
-    }
-
-    pub fn has_session(&self, session_id: &str) -> bool {
-        self.sessions
-            .lock()
-            .expect("no code panics holding this lock")
-            .ids
-            .contains(session_id)
-    }
-
-    pub fn forget_session(&self, session_id: &str) {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .expect("no code panics holding this lock");
-        if sessions.ids.remove(session_id) {
-            sessions.order.retain(|id| id != session_id);
-        }
     }
 }
 

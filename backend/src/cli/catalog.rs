@@ -61,15 +61,19 @@ pub(super) async fn reinstall(
 ) -> anyhow::Result<()> {
     let paths = &config.settings.paths;
     let catalog = Catalog::load(&paths.catalog)?;
-    let lock = effective_lock(&catalog, &config.settings).await?;
-    if let Some(server_id) = server_id
-        && !catalog.get(server_id).is_some_and(|server| server.enabled)
-    {
-        bail!("no enabled server named {server_id}");
+    if let Some(server_id) = server_id {
+        match catalog.get(server_id).filter(|server| server.enabled) {
+            None => bail!("no enabled server named {server_id}"),
+            Some(server) if server.local().is_none() => {
+                println!("{server_id} is a remote server: there is nothing to install");
+                return Ok(());
+            }
+            Some(_) => {}
+        }
     }
+    let lock = effective_lock(&catalog, &config.settings).await?;
     let servers = catalog
-        .servers()
-        .filter(|server| server.enabled)
+        .local_servers()
         .filter(|server| server_id.is_none_or(|wanted| wanted == server.id));
     for server in servers {
         // Stopped first: running processes read their files from the directory being replaced.

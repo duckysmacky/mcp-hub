@@ -243,25 +243,32 @@ pub async fn sync_with_catalog(
     Ok(())
 }
 
-/// Flags custom instances while the operator has them turned off, and clears the flag when
-/// they're back. Like a returning catalog server, they stay disabled until started again.
-pub async fn sync_custom_servers(pool: &PgPool, allowed: bool) -> Result<(), sqlx::Error> {
-    if allowed {
-        sqlx::query!(
-            "UPDATE instances SET needs_attention = NULL, updated_at = now()
-             WHERE custom IS NOT NULL AND needs_attention = 'custom_disabled'",
-        )
-        .execute(pool)
-        .await?;
-    } else {
-        sqlx::query!(
-            "UPDATE instances
-             SET enabled = false, needs_attention = 'custom_disabled', updated_at = now()
-             WHERE custom IS NOT NULL AND needs_attention IS DISTINCT FROM 'custom_disabled'",
-        )
-        .execute(pool)
-        .await?;
-    }
+/// Flags custom instances while the operator has their kind turned off, and clears the flag
+/// when it's back. Like a returning catalog server, they stay disabled until started again.
+pub async fn sync_custom_servers(
+    pool: &PgPool,
+    local_allowed: bool,
+    remote_allowed: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "UPDATE instances SET needs_attention = NULL, updated_at = now()
+         WHERE custom IS NOT NULL AND needs_attention = 'custom_disabled'
+           AND CASE WHEN custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END",
+        local_allowed,
+        remote_allowed,
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query!(
+        "UPDATE instances
+         SET enabled = false, needs_attention = 'custom_disabled', updated_at = now()
+         WHERE custom IS NOT NULL AND needs_attention IS DISTINCT FROM 'custom_disabled'
+           AND NOT CASE WHEN custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END",
+        local_allowed,
+        remote_allowed,
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

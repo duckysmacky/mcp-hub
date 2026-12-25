@@ -2,6 +2,7 @@
 
 pub mod install;
 pub mod lock;
+mod remote;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -9,8 +10,12 @@ use std::{
 };
 
 use axum::http::HeaderName;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use zeroize::Zeroizing;
+
+use crate::config::PublicUrl;
+
+pub use remote::{CustomRemote, RemoteAuth, RemoteServer};
 
 const FORBIDDEN_HEADERS: [&str; 4] = [
     "host",
@@ -87,11 +92,15 @@ fn default_mcp_path() -> String {
 impl HttpSettings {
     /// Env vars that are only ever sent as request headers, never put in process env.
     pub fn header_vars(&self) -> HashSet<&str> {
-        self.headers
-            .values()
-            .flat_map(|template| template_vars(template).unwrap_or_default())
-            .collect()
+        header_vars(&self.headers)
     }
+}
+
+fn header_vars(headers: &BTreeMap<String, String>) -> HashSet<&str> {
+    headers
+        .values()
+        .flat_map(|template| template_vars(template).unwrap_or_default())
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -151,30 +160,73 @@ impl EnvSpec {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerType {
+    #[default]
+    Local,
+    Remote,
+}
+
+#[derive(Clone, Debug)]
 pub struct ServerTemplate {
     pub id: String,
-    #[serde(default = "default_true")]
     pub enabled: bool,
+    pub env: Vec<EnvSpec>,
+    pub backend: Backend,
+}
+
+#[derive(Clone, Debug)]
+pub enum Backend {
+    /// The hub runs it.
+    Local(LocalServer),
+    /// Someone else runs it, at a URL.
+    Remote(RemoteServer),
+}
+
+/// Everything about installing and running a server, which is all the installer needs.
+#[derive(Clone, Debug)]
+pub struct LocalServer {
+    /// The template's own id, naming the server's package directory and lock entry.
+    pub id: String,
     pub mode: ServerMode,
     pub runtime: RuntimeKind,
     pub package: String,
     pub bin: Option<String>,
-    #[serde(default)]
     pub bin_args: Vec<String>,
-    #[serde(default)]
-    pub env: Vec<EnvSpec>,
     pub http: Option<HttpSettings>,
 }
 
-impl ServerTemplate {
+impl LocalServer {
     /// The package's name and exact version, by the rules of its runtime's registry.
     pub fn package_parts(&self) -> Result<(&str, &str), String> {
         if self.runtime.is_python() {
             split_python_package_spec(&self.package)
         } else {
             split_package_spec(&self.package)
+        }
+    }
+}
+
+impl ServerTemplate {
+    pub fn server_type(&self) -> ServerType {
+        match self.backend {
+            Backend::Local(_) => ServerType::Local,
+            Backend::Remote(_) => ServerType::Remote,
+        }
+    }
+
+    pub fn local(&self) -> Option<&LocalServer> {
+        match &self.backend {
+            Backend::Local(local) => Some(local),
+            Backend::Remote(_) => None,
+        }
+    }
+
+    pub fn remote(&self) -> Option<&RemoteServer> {
+        match &self.backend {
+            Backend::Remote(remote) => Some(remote),
+            Backend::Local(_) => None,
         }
     }
 
@@ -201,9 +253,16 @@ impl ServerTemplate {
 
 /// A user's own server, stored on their instance. Held to the catalog's rules, plus bounds
 /// because it comes from a request. Holds no env values: those stay encrypted in `instance_env`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CustomServer {
+    Local(CustomLocal),
+    Remote(CustomRemote),
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct CustomServer {
+pub struct CustomLocal {
     pub mode: ServerMode,
     pub runtime: RuntimeKind,
     pub package: String,
@@ -217,24 +276,86 @@ pub struct CustomServer {
     pub http: Option<HttpSettings>,
 }
 
-impl CustomServer {
-    /// The instance id doubles as the server id, so each one installs into its own directory.
-    pub fn to_template(&self, instance_id: i64) -> ServerTemplate {
-        ServerTemplate {
-            id: instance_id.to_string(),
-            enabled: true,
-            mode: self.mode,
-            runtime: self.runtime,
-            package: self.package.clone(),
-            bin: self.bin.clone(),
-            bin_args: self.bin_args.clone(),
-            env: self.env.clone(),
-            http: self.http.clone(),
+/// By hand, because serde can't default a missing tag, and one means a local server.
+impl<'de> Deserialize<'de> for CustomServer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields = serde_json::Map::deserialize(deserializer)?;
+        let server_type = match fields.remove("type") {
+            Some(value) => serde_json::from_value(value).map_err(D::Error::custom)?,
+            None => ServerType::Local,
+        };
+        let fields = serde_json::Value::Object(fields);
+        match server_type {
+            ServerType::Local => serde_json::from_value(fields).map(Self::Local),
+            ServerType::Remote => serde_json::from_value(fields).map(Self::Remote),
         }
+        .map_err(D::Error::custom)
+    }
+}
+
+impl CustomServer {
+    pub fn server_type(&self) -> ServerType {
+        match self {
+            Self::Local(_) => ServerType::Local,
+            Self::Remote(_) => ServerType::Remote,
+        }
+    }
+
+    pub fn env(&self) -> &[EnvSpec] {
+        match self {
+            Self::Local(local) => &local.env,
+            Self::Remote(remote) => &remote.env,
+        }
+    }
+
+    /// The instance id doubles as the server id, so each one installs into its own directory.
+    /// Never fails for a definition that passed [`Self::validate`].
+    pub fn to_template(&self, instance_id: i64) -> Result<ServerTemplate, String> {
+        let id = instance_id.to_string();
+        let backend = match self {
+            Self::Local(local) => Backend::Local(LocalServer {
+                id: id.clone(),
+                mode: local.mode,
+                runtime: local.runtime,
+                package: local.package.clone(),
+                bin: local.bin.clone(),
+                bin_args: local.bin_args.clone(),
+                http: local.http.clone(),
+            }),
+            Self::Remote(remote) => Backend::Remote(remote.to_server()?),
+        };
+        Ok(ServerTemplate {
+            id,
+            enabled: true,
+            env: self.env().to_vec(),
+            backend,
+        })
     }
 
     /// The message is for the client, and describes the definition it just sent.
     pub fn validate(&self) -> Result<(), String> {
+        if self.env().len() > MAX_CUSTOM_ENV_VARS {
+            return Err(format!(
+                "at most {MAX_CUSTOM_ENV_VARS} environment variables are allowed"
+            ));
+        }
+        if self
+            .env()
+            .iter()
+            .any(|spec| spec.description.len() > MAX_CUSTOM_DESCRIPTION_BYTES)
+        {
+            return Err("a variable's description is too long".to_owned());
+        }
+        match self {
+            Self::Local(local) => local.check_bounds()?,
+            Self::Remote(remote) => remote.check_bounds()?,
+        }
+        validate_server(&self.to_template(0)?)
+    }
+}
+
+impl CustomLocal {
+    fn check_bounds(&self) -> Result<(), String> {
         if self.package.len() > MAX_CUSTOM_PACKAGE_BYTES {
             return Err("package is too long".to_owned());
         }
@@ -249,29 +370,95 @@ impl CustomServer {
         {
             return Err("an argument is too long or contains a NUL byte".to_owned());
         }
-        if self.env.len() > MAX_CUSTOM_ENV_VARS {
-            return Err(format!(
-                "at most {MAX_CUSTOM_ENV_VARS} environment variables are allowed"
-            ));
-        }
-        if self
-            .env
-            .iter()
-            .any(|spec| spec.description.len() > MAX_CUSTOM_DESCRIPTION_BYTES)
+        if let Some(http) = &self.http
+            && (http.path.len() > MAX_CUSTOM_TEXT_BYTES || headers_too_long(&http.headers))
         {
-            return Err("a variable's description is too long".to_owned());
+            return Err("the http settings are too long".to_owned());
         }
-        if let Some(http) = &self.http {
-            let too_long = http.path.len() > MAX_CUSTOM_TEXT_BYTES
-                || http
-                    .headers
-                    .values()
-                    .any(|template| template.len() > MAX_CUSTOM_TEXT_BYTES);
-            if too_long || http.headers.len() > MAX_CUSTOM_HEADERS {
-                return Err("the http settings are too long".to_owned());
-            }
+        Ok(())
+    }
+}
+
+fn headers_too_long(headers: &BTreeMap<String, String>) -> bool {
+    headers.len() > MAX_CUSTOM_HEADERS
+        || headers
+            .values()
+            .any(|template| template.len() > MAX_CUSTOM_TEXT_BYTES)
+}
+
+/// One `[[server]]` as written. Which fields are allowed depends on `type`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerEntry {
+    id: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default, rename = "type")]
+    server_type: ServerType,
+    #[serde(default)]
+    env: Vec<EnvSpec>,
+
+    mode: Option<ServerMode>,
+    runtime: Option<RuntimeKind>,
+    package: Option<String>,
+    bin: Option<String>,
+    bin_args: Option<Vec<String>>,
+    http: Option<HttpSettings>,
+
+    url: Option<String>,
+    auth: Option<RemoteAuth>,
+    headers: Option<BTreeMap<String, String>>,
+}
+
+impl ServerEntry {
+    fn into_template(self) -> Result<ServerTemplate, String> {
+        let foreign_fields = match self.server_type {
+            ServerType::Local => vec![
+                ("url", self.url.is_some()),
+                ("auth", self.auth.is_some()),
+                ("headers", self.headers.is_some()),
+            ],
+            ServerType::Remote => vec![
+                ("mode", self.mode.is_some()),
+                ("runtime", self.runtime.is_some()),
+                ("package", self.package.is_some()),
+                ("bin", self.bin.is_some()),
+                ("bin_args", self.bin_args.is_some()),
+                ("[server.http]", self.http.is_some()),
+            ],
+        };
+        if let Some((field, _)) = foreign_fields.iter().find(|(_, is_set)| *is_set) {
+            let server_type = match self.server_type {
+                ServerType::Local => "local",
+                ServerType::Remote => "remote",
+            };
+            return Err(format!("a {server_type} server can't have `{field}`"));
         }
-        validate_server(&self.to_template(0))
+
+        let missing = |field: &str| format!("missing field `{field}`");
+        let backend = match self.server_type {
+            ServerType::Local => Backend::Local(LocalServer {
+                id: self.id.clone(),
+                mode: self.mode.ok_or_else(|| missing("mode"))?,
+                runtime: self.runtime.ok_or_else(|| missing("runtime"))?,
+                package: self.package.ok_or_else(|| missing("package"))?,
+                bin: self.bin,
+                bin_args: self.bin_args.unwrap_or_default(),
+                http: self.http,
+            }),
+            ServerType::Remote => Backend::Remote(RemoteServer {
+                url: remote::parse_url(&self.url.ok_or_else(|| missing("url"))?)?,
+                auth: self.auth.unwrap_or_default(),
+                headers: self.headers.unwrap_or_default(),
+                from_catalog: true,
+            }),
+        };
+        Ok(ServerTemplate {
+            id: self.id,
+            enabled: self.enabled,
+            env: self.env,
+            backend,
+        })
     }
 }
 
@@ -279,7 +466,7 @@ impl CustomServer {
 #[serde(deny_unknown_fields)]
 struct CatalogFile {
     #[serde(default)]
-    server: Vec<ServerTemplate>,
+    server: Vec<ServerEntry>,
 }
 
 #[derive(Clone, Debug)]
@@ -299,11 +486,12 @@ impl Catalog {
     pub fn parse(text: &str) -> Result<Self, CatalogError> {
         let file: CatalogFile = toml::from_str(text)?;
         let mut servers = BTreeMap::new();
-        for server in file.server {
-            validate_server(&server).map_err(|reason| CatalogError::Invalid {
-                server: server.id.clone(),
-                reason,
-            })?;
+        for entry in file.server {
+            let id = entry.id.clone();
+            let server = entry
+                .into_template()
+                .and_then(|server| validate_server(&server).map(|()| server))
+                .map_err(|reason| CatalogError::Invalid { server: id, reason })?;
             if servers.contains_key(&server.id) {
                 return Err(CatalogError::Invalid {
                     server: server.id,
@@ -322,6 +510,29 @@ impl Catalog {
     pub fn servers(&self) -> impl Iterator<Item = &ServerTemplate> {
         self.servers.values()
     }
+
+    /// Refuses entries that point back at this hub.
+    pub fn check_remotes(&self, public_url: &PublicUrl) -> Result<(), CatalogError> {
+        let looping = self.servers().find(|server| {
+            server
+                .remote()
+                .is_some_and(|remote| remote.is_hub(public_url))
+        });
+        match looping {
+            Some(server) => Err(CatalogError::Invalid {
+                server: server.id.clone(),
+                reason: "url points at this hub".to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The enabled servers that need installing and locking.
+    pub fn local_servers(&self) -> impl Iterator<Item = &LocalServer> {
+        self.servers()
+            .filter(|server| server.enabled)
+            .filter_map(ServerTemplate::local)
+    }
 }
 
 fn validate_server(server: &ServerTemplate) -> Result<(), String> {
@@ -331,22 +542,6 @@ fn validate_server(server: &ServerTemplate) -> Result<(), String> {
     if server.id == CUSTOM_SERVER_ID {
         return Err(format!("id {CUSTOM_SERVER_ID} is reserved"));
     }
-    if server.runtime == RuntimeKind::Binary {
-        validate_binary_package(server)?;
-    } else {
-        server.package_parts()?;
-    }
-    if server.runtime.is_python() {
-        // Python packages have no manifest to pick a default entry point from.
-        let bin = server
-            .bin
-            .as_deref()
-            .ok_or("Python servers must set `bin`")?;
-        if bin.is_empty() || bin.contains('/') || bin.starts_with('.') {
-            return Err(format!("invalid bin name {bin}"));
-        }
-    }
-
     let mut seen = HashSet::new();
     for spec in &server.env {
         validate_env_name(&spec.name)?;
@@ -355,8 +550,30 @@ fn validate_server(server: &ServerTemplate) -> Result<(), String> {
         }
         validate_env_spec(server, spec)?;
     }
+    match &server.backend {
+        Backend::Local(local) => validate_local(server, local),
+        Backend::Remote(remote) => remote.validate(server),
+    }
+}
 
-    match (server.mode, &server.http) {
+fn validate_local(server: &ServerTemplate, local: &LocalServer) -> Result<(), String> {
+    if local.runtime == RuntimeKind::Binary {
+        validate_binary_package(local)?;
+    } else {
+        local.package_parts()?;
+    }
+    if local.runtime.is_python() {
+        // Python packages have no manifest to pick a default entry point from.
+        let bin = local
+            .bin
+            .as_deref()
+            .ok_or("Python servers must set `bin`")?;
+        if bin.is_empty() || bin.contains('/') || bin.starts_with('.') {
+            return Err(format!("invalid bin name {bin}"));
+        }
+    }
+
+    match (local.mode, &local.http) {
         (ServerMode::Stdio, None) => Ok(()),
         (ServerMode::Stdio, Some(_)) => {
             Err("[server.http] is only valid with mode = \"http\"".to_owned())
@@ -368,7 +585,7 @@ fn validate_server(server: &ServerTemplate) -> Result<(), String> {
 
 /// A binary is an absolute path or a bare name. A relative path would depend on the
 /// hub's working directory, and `..` would hide where the file really is.
-fn validate_binary_package(server: &ServerTemplate) -> Result<(), String> {
+fn validate_binary_package(server: &LocalServer) -> Result<(), String> {
     if server.bin.is_some() {
         return Err("binary servers must not set `bin`: `package` is the file to run".to_owned());
     }
@@ -416,7 +633,14 @@ fn validate_http(server: &ServerTemplate, http: &HttpSettings) -> Result<(), Str
     if !http.path.starts_with('/') {
         return Err("http.path must start with /".to_owned());
     }
-    for (name, template) in &http.headers {
+    validate_headers(server, &http.headers)
+}
+
+fn validate_headers(
+    server: &ServerTemplate,
+    headers: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    for (name, template) in headers {
         let header = HeaderName::try_from(name.as_str())
             .map_err(|_| format!("invalid header name {name}"))?;
         if FORBIDDEN_HEADERS.contains(&header.as_str()) {
@@ -648,14 +872,21 @@ mod tests {
     #[test]
     fn example_catalog_is_valid() {
         let catalog = Catalog::parse(include_str!("../../../config/catalog.example.toml")).unwrap();
-        assert_eq!(catalog.get("taiga-http").unwrap().mode, ServerMode::Http);
-        assert_eq!(catalog.get("firefly").unwrap().mode, ServerMode::Stdio);
+        assert_eq!(
+            catalog.get("taiga-http").unwrap().local().unwrap().mode,
+            ServerMode::Http
+        );
+        assert_eq!(
+            catalog.get("firefly").unwrap().local().unwrap().mode,
+            ServerMode::Stdio
+        );
     }
 
     #[test]
     fn header_vars_are_separated_from_process_env() {
         let catalog = Catalog::parse(include_str!("../../../config/catalog.example.toml")).unwrap();
-        let http = catalog.get("taiga-http").unwrap().http.as_ref().unwrap();
+        let server = catalog.get("taiga-http").unwrap().local().unwrap();
+        let http = server.http.as_ref().unwrap();
         assert_eq!(http.header_vars(), HashSet::from(["TAIGA_TOKEN"]));
         assert_eq!(http.path, "/mcp");
     }
@@ -846,7 +1077,7 @@ mod tests {
         assert!(!spec.required);
         assert_eq!(spec.kind, EnvType::String);
         assert!(server.enabled);
-        assert!(server.bin_args.is_empty());
+        assert!(server.local().unwrap().bin_args.is_empty());
     }
 
     #[test]
@@ -977,8 +1208,8 @@ mod tests {
         assert!(Catalog::parse(old).is_err());
     }
 
-    fn custom_server(package: &str) -> CustomServer {
-        CustomServer {
+    fn custom_server(package: &str) -> CustomLocal {
+        CustomLocal {
             mode: ServerMode::Stdio,
             runtime: RuntimeKind::Bun,
             package: package.to_owned(),
@@ -989,40 +1220,70 @@ mod tests {
         }
     }
 
+    fn check(server: CustomLocal) -> Result<(), String> {
+        CustomServer::Local(server).validate()
+    }
+
+    #[test]
+    fn a_stored_server_without_a_type_is_local() {
+        let stored = r#"{ "mode": "stdio", "runtime": "bun", "package": "demo@1.2.3" }"#;
+        let server: CustomServer = serde_json::from_str(stored).unwrap();
+        assert_eq!(server.server_type(), ServerType::Local);
+
+        let text = serde_json::to_string(&server).unwrap();
+        assert!(text.contains(r#""type":"local""#));
+        let again: CustomServer = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.server_type(), ServerType::Local);
+
+        for wrong in [
+            r#"{ "type": "other", "package": "demo@1.2.3" }"#,
+            r#"{ "type": "remote", "url": "https://example.com", "package": "demo@1.2.3" }"#,
+            r#"{ "type": "local", "url": "https://example.com" }"#,
+        ] {
+            assert!(serde_json::from_str::<CustomServer>(wrong).is_err());
+        }
+    }
+
     #[test]
     fn custom_servers_follow_the_catalog_rules() {
-        assert!(custom_server("demo@1.2.3").validate().is_ok());
-        assert_eq!(custom_server("demo@1.2.3").to_template(42).id, "42");
+        assert!(check(custom_server("demo@1.2.3")).is_ok());
+        assert_eq!(
+            CustomServer::Local(custom_server("demo@1.2.3"))
+                .to_template(42)
+                .unwrap()
+                .id,
+            "42"
+        );
         for package in ["demo", "demo@latest", "git+https://example.com/a.git"] {
-            assert!(custom_server(package).validate().is_err(), "{package}");
+            assert!(check(custom_server(package)).is_err(), "{package}");
         }
 
         let mut denied = custom_server("demo@1.2.3");
         denied.env = serde_json::from_str(r#"[{ "name": "LD_PRELOAD" }]"#).unwrap();
-        assert!(denied.validate().is_err());
+        assert!(check(denied).is_err());
 
         let mut wrong_mode = custom_server("demo@1.2.3");
         wrong_mode.mode = ServerMode::Http;
-        assert!(wrong_mode.validate().is_err());
+        assert!(check(wrong_mode).is_err());
     }
 
     #[test]
     fn custom_servers_are_bounded() {
         let mut long_package = custom_server("demo@1.2.3");
         long_package.package = format!("{}@1.2.3", "a".repeat(MAX_CUSTOM_PACKAGE_BYTES));
-        assert!(long_package.validate().is_err());
+        assert!(check(long_package).is_err());
 
         let mut many_args = custom_server("demo@1.2.3");
         many_args.bin_args = vec!["x".to_owned(); MAX_CUSTOM_ARGS + 1];
-        assert!(many_args.validate().is_err());
+        assert!(check(many_args).is_err());
 
         let mut long_arg = custom_server("demo@1.2.3");
         long_arg.bin_args = vec!["x".repeat(MAX_CUSTOM_TEXT_BYTES + 1)];
-        assert!(long_arg.validate().is_err());
+        assert!(check(long_arg).is_err());
 
         let mut nul_arg = custom_server("demo@1.2.3");
         nul_arg.bin_args = vec!["a\0b".to_owned()];
-        assert!(nul_arg.validate().is_err());
+        assert!(check(nul_arg).is_err());
     }
 
     #[test]

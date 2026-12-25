@@ -7,12 +7,14 @@ pub mod catalog;
 pub mod cleanup;
 pub mod cli;
 pub mod config;
+pub mod connect;
 pub mod crypto;
 pub mod db;
 pub mod error;
 pub mod mcp;
 pub mod net_guard;
 pub mod oauth;
+pub mod outbound;
 pub mod process;
 pub mod rate_limit;
 pub mod supervisor;
@@ -35,6 +37,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .nest("/api", api::routes(state.clone()))
         .merge(oauth::routes(&state))
+        .merge(api::connections::callback_route(&state))
         .merge(mcp::routes())
         .merge(web::routes(&state.config.settings.paths.r#static))
         .layer(DefaultBodyLimit::max(max_body_bytes))

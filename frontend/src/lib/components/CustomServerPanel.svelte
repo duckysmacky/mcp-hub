@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { CustomServer } from '#lib/api/types.ts';
+	import type { CustomLocal } from '#lib/api/types.ts';
 	import Button from '#lib/components/Button.svelte';
 	import CustomServerForm from '#lib/components/CustomServerForm.svelte';
 	import { definitionOf, draftOf } from '#lib/custom-server.ts';
@@ -11,9 +11,9 @@
 		busy,
 		onsave
 	}: {
-		custom: CustomServer;
+		custom: CustomLocal;
 		busy: boolean;
-		onsave: (definition: CustomServer) => void;
+		onsave: (definition: CustomLocal) => void;
 	} = $props();
 
 	// The page re-creates this panel when the saved definition changes.

@@ -23,18 +23,20 @@ use crate::{
         stdio::{BridgeError, BridgeSession},
         tools::filter_tool_list,
     },
+    catalog::LocalServer,
     process::{declared_process_env, secret_values},
     supervisor::StartRequest,
 };
 
 pub async fn post(
     target: &Target<'_>,
+    server: &LocalServer,
     headers: &HeaderMap,
     kind: Message,
     message: Value,
 ) -> Result<Response, McpError> {
     if matches!(kind, Message::Initialize) {
-        return initialize(target, message).await;
+        return initialize(target, server, message).await;
     }
     let session = find_session(target, headers)?;
     let tool_list = tool_list_page(&message);
@@ -59,14 +61,18 @@ pub async fn post(
 }
 
 /// Starts a child for a new session and forwards `initialize` to it.
-async fn initialize(target: &Target<'_>, message: Value) -> Result<Response, McpError> {
+async fn initialize(
+    target: &Target<'_>,
+    server: &LocalServer,
+    message: Value,
+) -> Result<Response, McpError> {
     let id = message["id"].clone();
     let values = target.decrypt_env().await?;
     if let Err(reason) = target.check_values(&values).await {
         return Ok(json_error(&id, &reason));
     }
-    let server = match target.resolved_server().await {
-        Ok(server) => server,
+    let resolved = match target.resolved_server(server).await {
+        Ok(resolved) => resolved,
         Err(reason) => return Ok(json_error(&id, &reason)),
     };
     let secrets = secret_values(&target.template, &values);
@@ -77,9 +83,9 @@ async fn initialize(target: &Target<'_>, message: Value) -> Result<Response, Mcp
         .start_session(StartRequest {
             user_id: target.auth.user_id,
             instance_id: target.instance.id,
-            runtime: target.template.runtime,
-            server: &server,
-            args: &target.template.bin_args,
+            runtime: server.runtime,
+            server: &resolved,
+            args: &server.bin_args,
             env: declared_process_env(&target.template, values),
             secrets,
         })

@@ -14,6 +14,8 @@ allow_custom_servers = false  # true: allow users to define and run custom serve
                               # potentially reaching the database credentials and all users' stored values. 
                               # Only for hubs whose users you trust like yourself.
 custom_install_timeout_secs = 300
+allow_custom_remotes = false  # true: allow users to add remote MCP servers by URL
+                              # nothing of theirs runs on the host, and internal addresses are refused
 
 [paths]
 catalog  = "/etc/mcp-hub/catalog.toml"   # catalog.lock sits next to it
@@ -59,6 +61,7 @@ oauth_register     = 10
 oauth_authorize    = 30
 oauth_token        = 60
 oauth_revoke       = 60
+remote_connect     = 10  # checking a remote server's URL and logging in at one
 
 [oauth]
 access_token_ttl_secs  = 3600

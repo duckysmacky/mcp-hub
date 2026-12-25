@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instances SET needs_attention = NULL, updated_at = now()\n         WHERE custom IS NOT NULL AND needs_attention = 'custom_disabled'\n           AND CASE WHEN custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d62bf5cb4c2ca03b1521f3313ac96ca76eb147c6d41ba724262a24eb9596a4e3"
+}

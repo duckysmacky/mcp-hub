@@ -43,6 +43,7 @@ export const ru: Messages = {
 	},
 	status: {
 		RUNNING: 'РАБОТАЕТ',
+		READY: 'ГОТОВ',
 		IDLE: 'ОЖИДАЕТ',
 		STOPPED: 'ОСТАНОВЛЕН',
 		'NEEDS ATTENTION': 'НУЖНО ВНИМАНИЕ',
@@ -135,6 +136,64 @@ export const ru: Messages = {
 		saveDetail: 'Запущенные процессы остановятся, а изменившийся пакет установится заново.',
 		saved: 'Описание сохранено'
 	},
+	remote: {
+		option: 'удалённый сервер по URL',
+		warningTag: 'Работает не на хабе',
+		warningLead: 'Удалённый сервер видит все запросы, которые шлют ему ваши приложения.',
+		warningBody:
+			'Его ответы попадают к вашим агентам и могут попытаться их обмануть. Добавляйте только сервисы, которым доверяете.',
+		url: 'URL сервера',
+		urlHelp: 'MCP-адрес сервиса без параметров запроса. Изменить его потом нельзя.',
+		checking: 'Проверяем, как этот сервер выполняет вход.',
+		checkUnclear: 'Хабу не удалось определить способ входа. Выберите его сами.',
+		loginLabel: 'Вход',
+		loginUnset: 'Выберите',
+		loginRequired: 'Выберите способ входа на этот сервер.',
+		login: { oauth: 'вход через OAuth', token: 'токен доступа', none: 'без входа' },
+		loginHelp: {
+			oauth: 'Вы войдёте в сервис после создания инстанса.',
+			token: 'Отправляется с каждым запросом. Создайте его в настройках самого сервиса.',
+			none: 'Запросы отправляются без учётных данных.'
+		},
+		header: 'Заголовок',
+		headerHelp:
+			'В Authorization отправляется «Bearer» и токен, в любом другом заголовке только токен.',
+		token: 'Токен доступа',
+		tokenNotSaved: (reason) => `Инстанс создан без токена: ${reason}`,
+		meta: (host) => `удалённый: ${host}`,
+		kvType: 'Тип',
+		typeRemote: 'удалённый',
+		kvAddress: 'Адрес',
+		panel: 'Вход в сервис',
+		kvState: 'Состояние',
+		kvService: 'Сервис входа',
+		kvSince: 'Подключён',
+		state: {
+			not_connected: 'НЕ ПОДКЛЮЧЁН',
+			connected: 'ПОДКЛЮЧЁН',
+			reconnect_required: 'НУЖЕН ВХОД'
+		},
+		connectHelp:
+			'Войдите в сервис один раз. Все подключённые здесь приложения будут использовать этот вход.',
+		connectedHelp:
+			'Переподключитесь, чтобы войти с другим аккаунтом или рабочим пространством. Текущий вход действует, пока новый не завершится успешно.',
+		connect: 'Подключить',
+		connecting: 'Подключение',
+		reconnect: 'Переподключить',
+		disconnect: 'Отключить',
+		disconnectTitle: 'Отключиться от сервиса?',
+		disconnectDetail:
+			'Хаб забудет этот вход, а инстанс остановится. Чтобы закрыть сам доступ, удалите хаб и в настройках сервиса.',
+		disconnected: 'Отключено',
+		reconnectLead: 'Срок входа в сервис истёк.',
+		reconnectBody: 'Переподключитесь, чтобы приложения снова могли использовать этот сервер.',
+		result: {
+			connected: 'Подключено. Запустите инстанс, если он остановлен.',
+			denied: 'Вход отменён на стороне сервиса.',
+			failed: 'Сервис не завершил вход. Повторите.',
+			expired: 'Срок этой попытки входа истёк. Начните её заново на странице инстанса.'
+		}
+	},
 	instance: {
 		label: 'Инстанс',
 		metaCatalog: (id) => `каталог: ${id}`,
@@ -155,6 +214,7 @@ export const ru: Messages = {
 		customDisabledLead: 'Оператор отключил пользовательские серверы.',
 		customDisabledBody:
 			'Этот сервер не запустится, пока их снова не включат. Инстанс можно удалить.',
+		customRemoteDisabledLead: 'Оператор отключил удалённые серверы по URL.',
 		secretsResetLead: 'Ваши сохранённые секреты удалены.',
 		secretsResetBody:
 			'Оператор сбросил ваш пароль, а это стирает секреты. Задайте их заново и запустите инстанс.',
@@ -197,6 +257,7 @@ export const ru: Messages = {
 	},
 	env: {
 		heading: 'Переменные окружения',
+		headingRemote: 'Учётные данные',
 		hint: 'секреты только для записи',
 		required: 'Обязательные',
 		optional: 'Необязательные',
@@ -219,6 +280,7 @@ export const ru: Messages = {
 		removed: (name) => `${name} удалено`,
 		removeTitle: (name) => `Удалить ${name}?`,
 		removeDetail: 'Значение будет удалено. Запущенные процессы хранят свою копию до перезапуска.',
+		removeDetailRemote: 'Значение будет удалено и больше не отправится на сервер.',
 		removeAction: 'Удалить переменную',
 		restart: 'Перезапустить'
 	},
@@ -392,6 +454,63 @@ export const ru: Messages = {
 		[
 			/^this host is only allowed on ports 80 and 443$/,
 			() => 'Этот хост разрешён только на портах 80 и 443.'
-		]
+		],
+		[/^connect this server first$/, () => 'Сначала подключите этот сервер.'],
+		[
+			/^this server has no login to connect$/,
+			() => 'У этого сервера нет входа, который можно подключить.'
+		],
+		[
+			/^the operator has turned remote servers by URL off$/,
+			() => 'Оператор отключил удалённые серверы по URL.'
+		],
+		[
+			/^a remote server's address can't be changed/,
+			() => 'Адрес удалённого сервера изменить нельзя. Добавьте его заново.'
+		],
+		[
+			/^header (\S+) can't be used with auth = "oauth"$/,
+			(match) => `Заголовок ${match[1]} нельзя использовать вместе с OAuth.`
+		],
+		[/^the URL points at this hub$/, () => 'URL указывает на этот же хаб.'],
+		[/^the URL is not valid$/, () => 'Некорректный URL.'],
+		[/^the URL must start with https:\/\/$/, () => 'URL должен начинаться с https://.'],
+		[
+			/^the URL must not contain a username or password$/,
+			() => 'В URL не должно быть имени пользователя или пароля.'
+		],
+		[/^the URL must not contain a fragment$/, () => 'В URL не должно быть фрагмента (#).'],
+		[
+			/^the URL must not contain a query string$/,
+			() => 'В URL не должно быть параметров запроса (?).'
+		],
+		[/^the URL is too long$/, () => 'URL слишком длинный.'],
+		[/^the headers are too long$/, () => 'Заголовки слишком длинные.'],
+		[/^invalid header name (.*)$/, (match) => `Недопустимое имя заголовка: ${match[1]}.`],
+		[
+			/^header (\S+) is managed by the hub$/,
+			(match) => `Заголовком ${match[1]} управляет сам хаб.`
+		],
+		[
+			/^the server or its login service can't be reached$/,
+			() => 'Не удалось связаться с сервером или его сервисом входа.'
+		],
+		[
+			/^the server or its login service can't be used/,
+			() => 'Адрес сервера или его сервиса входа запрещён на этом хабе.'
+		],
+		[
+			/^this server doesn't offer a login the hub can use$/,
+			() => 'Этот сервер не предлагает вход, который поддерживает хаб.'
+		],
+		[
+			/doesn't support PKCE, which the hub requires$/,
+			() => 'Сервис входа не поддерживает PKCE, а без него хаб не подключается.'
+		],
+		[
+			/^this server doesn't let apps register themselves/,
+			() => 'Этот сервер не позволяет приложениям регистрироваться. Используйте токен доступа.'
+		],
+		[/^the login service refused the hub$/, () => 'Сервис входа отказал хабу.']
 	]
 };

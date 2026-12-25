@@ -14,6 +14,7 @@
 		specs,
 		missingRequired,
 		liveProcesses,
+		isRemote,
 		onchange,
 		onrestart
 	}: {
@@ -23,6 +24,7 @@
 		specs: EnvSpec[];
 		missingRequired: string[];
 		liveProcesses: number;
+		isRemote: boolean;
 		onchange: () => Promise<void>;
 		onrestart: () => void;
 	} = $props();
@@ -76,7 +78,7 @@
 
 <section class="cb-panel">
 	<div class="cb-panel-head">
-		<h2 class="cb-label">{t.heading}</h2>
+		<h2 class="cb-label">{isRemote ? t.headingRemote : t.heading}</h2>
 		<span class="cb-hint">{t.hint}</span>
 	</div>
 
@@ -142,7 +144,7 @@
 	<ConfirmDialog
 		context={i18n.t.common.instanceContext(slug)}
 		title={t.removeTitle(name)}
-		detail={t.removeDetail}
+		detail={isRemote ? t.removeDetailRemote : t.removeDetail}
 		action={t.removeAction}
 		onconfirm={() => remove(name)}
 		oncancel={() => (removing = null)}

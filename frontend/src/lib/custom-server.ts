@@ -1,4 +1,12 @@
-import type { CustomServer, EnvSpec, Runtime, ServerMode } from '#lib/api/types.ts';
+import type {
+	CustomLocal,
+	CustomRemote,
+	EnvSpec,
+	LoginKind,
+	RemoteAuth,
+	Runtime,
+	ServerMode
+} from '#lib/api/types.ts';
 
 /** What the form edits: lists and headers are text until they're sent. */
 export interface CustomServerDraft {
@@ -47,7 +55,7 @@ export function emptyEnvSpec(): EnvSpecDraft {
 	};
 }
 
-export function draftOf(server: CustomServer): CustomServerDraft {
+export function draftOf(server: CustomLocal): CustomServerDraft {
 	return {
 		mode: server.mode,
 		runtime: server.runtime,
@@ -76,8 +84,9 @@ function parseHeaders(text: string): Record<string, string> {
 	return headers;
 }
 
-export function definitionOf(draft: CustomServerDraft): CustomServer {
+export function definitionOf(draft: CustomServerDraft): CustomLocal {
 	return {
+		type: 'local',
 		mode: draft.mode,
 		runtime: draft.runtime,
 		package: draft.package.trim(),
@@ -103,4 +112,54 @@ export function definitionOf(draft: CustomServerDraft): CustomServer {
 					}
 				: null
 	};
+}
+
+export interface RemoteServerDraft {
+	url: string;
+	/** Empty until the hub's check or the user picks one. */
+	login: LoginKind | '';
+	header: string;
+	token: string;
+}
+
+/** The variable a pasted server's token is saved in. */
+export const TOKEN_VAR = 'TOKEN';
+
+const AUTHORIZATION = 'Authorization';
+
+export function emptyRemoteDraft(): RemoteServerDraft {
+	return { url: '', login: '', header: AUTHORIZATION, token: '' };
+}
+
+/** The token isn't part of it: it's saved on its own, as a secret. */
+export function remoteDefinitionOf(draft: RemoteServerDraft): CustomRemote {
+	const header = draft.header.trim();
+	const isBearer = header.toLowerCase() === AUTHORIZATION.toLowerCase();
+	const usesToken = draft.login === 'token';
+	return {
+		type: 'remote',
+		url: draft.url.trim(),
+		auth: draft.login === 'oauth' ? 'oauth' : 'none',
+		headers: usesToken ? { [header]: isBearer ? `Bearer {${TOKEN_VAR}}` : `{${TOKEN_VAR}}` } : {},
+		env: usesToken
+			? [
+					{
+						name: TOKEN_VAR,
+						description: '',
+						type: 'string',
+						enum_values: [],
+						secret: true,
+						required: true,
+						conflicts: []
+					}
+				]
+			: []
+	};
+}
+
+export function loginKind(auth: RemoteAuth | null, env: EnvSpec[]): LoginKind {
+	if (auth === 'oauth') {
+		return 'oauth';
+	}
+	return env.length > 0 ? 'token' : 'none';
 }

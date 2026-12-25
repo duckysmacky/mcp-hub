@@ -72,6 +72,22 @@ impl WrapKind {
     }
 }
 
+/// Which kind of row a sealed value belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SealedKind {
+    Connection,
+    ConnectionAttempt,
+}
+
+impl SealedKind {
+    fn aad_prefix(self) -> &'static [u8] {
+        match self {
+            Self::Connection => b"mcp-hub/connection/v1",
+            Self::ConnectionAttempt => b"mcp-hub/connection-attempt/v1",
+        }
+    }
+}
+
 /// A random 256-bit credential. It is key material: never log or store it raw.
 pub struct Token(Zeroizing<[u8; KEY_BYTES]>);
 
@@ -215,6 +231,35 @@ pub fn decrypt_env(
     Ok(Zeroizing::new(text.to_owned()))
 }
 
+/// Encrypts one row's secrets under its user's DEK.
+pub fn seal_row(
+    dek: &Dek,
+    kind: SealedKind,
+    row_id: i64,
+    user_id: i64,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    seal(&dek.0, plaintext, &row_aad(kind, row_id, user_id))
+}
+
+pub fn open_row(
+    dek: &Dek,
+    kind: SealedKind,
+    row_id: i64,
+    user_id: i64,
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    open(&dek.0, sealed, &row_aad(kind, row_id, user_id))
+}
+
+fn row_aad(kind: SealedKind, row_id: i64, user_id: i64) -> Vec<u8> {
+    let mut aad = kind.aad_prefix().to_vec();
+    aad.push(0);
+    aad.extend_from_slice(&row_id.to_be_bytes());
+    aad.extend_from_slice(&user_id.to_be_bytes());
+    aad
+}
+
 fn wrap_aad(kind: WrapKind, row_id: i64, user_id: i64) -> Vec<u8> {
     let mut aad = WRAP_AAD_PREFIX.to_vec();
     aad.push(0);
@@ -281,7 +326,12 @@ pub fn pkce_matches(verifier: &str, challenge: &str) -> bool {
         && verifier
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-._~".contains(c));
-    is_well_formed && URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge
+    is_well_formed && pkce_challenge(verifier) == challenge
+}
+
+/// The S256 challenge of a PKCE verifier.
+pub fn pkce_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
 #[cfg(test)]
@@ -319,6 +369,21 @@ mod tests {
             decrypt_env(second, 1, "VAR", &sealed).unwrap().as_str(),
             "value"
         );
+    }
+
+    #[test]
+    fn a_sealed_row_only_opens_as_itself() {
+        let dek = Dek::generate();
+        let kind = SealedKind::Connection;
+        let sealed = seal_row(&dek, kind, 5, 9, b"tokens").unwrap();
+        assert_eq!(
+            open_row(&dek, kind, 5, 9, &sealed).unwrap().as_slice(),
+            b"tokens"
+        );
+        assert!(open_row(&dek, SealedKind::ConnectionAttempt, 5, 9, &sealed).is_err());
+        assert!(open_row(&dek, kind, 6, 9, &sealed).is_err());
+        assert!(open_row(&dek, kind, 5, 8, &sealed).is_err());
+        assert!(open_row(&Dek::generate(), kind, 5, 9, &sealed).is_err());
     }
 
     #[test]

@@ -1,5 +1,7 @@
 #![allow(dead_code)] // Each test crate uses a different part of this module.
 
+pub mod remote;
+
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -310,7 +312,7 @@ impl McpApp {
 
         let parsed = Catalog::parse(catalog).unwrap();
         let bin_scripts = parsed
-            .servers()
+            .local_servers()
             .map(|server| {
                 let script = match server.runtime {
                     RuntimeKind::Binary => PathBuf::from(&server.package),

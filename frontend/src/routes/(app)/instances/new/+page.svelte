@@ -4,10 +4,19 @@
 	import Banner from '#lib/components/Banner.svelte';
 	import Button from '#lib/components/Button.svelte';
 	import CustomServerForm from '#lib/components/CustomServerForm.svelte';
+	import RemoteServerForm from '#lib/components/RemoteServerForm.svelte';
 	import Select from '#lib/components/Select.svelte';
 	import SlugField from '#lib/components/SlugField.svelte';
-	import { definitionOf, emptyDraft } from '#lib/custom-server.ts';
+	import {
+		definitionOf,
+		emptyDraft,
+		emptyRemoteDraft,
+		loginKind,
+		remoteDefinitionOf,
+		TOKEN_VAR
+	} from '#lib/custom-server.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { toasts } from '#lib/toasts.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import type { PageProps } from './$types';
@@ -15,26 +24,57 @@
 	let { data }: PageProps = $props();
 
 	const CUSTOM = 'custom';
+	// Not a valid catalog id, so it can't clash with one.
+	const REMOTE = 'remote:url';
 
-	let serverId = $derived(data.servers[0]?.id ?? (data.settings.custom_servers ? CUSTOM : ''));
+	const ownKinds = $derived([
+		...(data.settings.custom_servers ? [CUSTOM] : []),
+		...(data.settings.custom_remotes ? [REMOTE] : [])
+	]);
+	let serverId = $derived(data.servers[0]?.id ?? ownKinds[0] ?? '');
 	const isCustom = $derived(serverId === CUSTOM);
+	const isRemoteByUrl = $derived(serverId === REMOTE);
 	let draft = $state(emptyDraft());
+	let remoteDraft = $state(emptyRemoteDraft());
 	const server = $derived(data.servers.find((candidate) => candidate.id === serverId));
 	// Follows the chosen server until the user edits it.
-	let slug = $derived(data.requestedSlug ?? serverId);
+	let slug = $derived(data.requestedSlug ?? (isRemoteByUrl ? '' : serverId));
 
 	let error = $state('');
 	let busy = $state(false);
 
+	function body() {
+		if (isRemoteByUrl) {
+			return { slug, custom: remoteDefinitionOf($state.snapshot(remoteDraft)) };
+		}
+		return isCustom
+			? { slug, custom: definitionOf($state.snapshot(draft)) }
+			: { slug, server_id: serverId };
+	}
+
+	/** The instance exists by now, so a refused token is reported and can be set on its page. */
+	async function saveToken(instanceId: number) {
+		try {
+			await api.put(`/instances/${instanceId}/env/${TOKEN_VAR}`, { value: remoteDraft.token });
+		} catch (failure) {
+			toasts.show('err', i18n.t.remote.tokenNotSaved(messageOf(failure)));
+		}
+		remoteDraft.token = '';
+	}
+
 	async function create(event: SubmitEvent) {
 		event.preventDefault();
+		if (isRemoteByUrl && !remoteDraft.login) {
+			error = i18n.t.remote.loginRequired;
+			return;
+		}
 		busy = true;
 		error = '';
 		try {
-			const body = isCustom
-				? { slug, custom: definitionOf($state.snapshot(draft)) }
-				: { slug, server_id: serverId };
-			const instance = await api.post<Instance>('/instances', body);
+			const instance = await api.post<Instance>('/instances', body());
+			if (isRemoteByUrl && remoteDraft.login === 'token') {
+				await saveToken(instance.id);
+			}
 			await goto(resolve('/(app)/instances/[id]', { id: String(instance.id) }));
 		} catch (failure) {
 			error = messageOf(failure);
@@ -57,7 +97,7 @@
 	<h1 class="cb-page-title">{i18n.t.instances.newInstance}</h1>
 </div>
 
-{#if !server && !isCustom}
+{#if !server && ownKinds.length === 0}
 	<div class="cb-empty">
 		<span class="cb-empty-mark">{i18n.t.newInstance.emptyMark}</span>
 		<h2 class="cb-empty-title">{i18n.t.newInstance.emptyTitle}</h2>
@@ -68,6 +108,11 @@
 		<Banner tone="warn" tag={i18n.t.custom.warningTag}>
 			<strong>{i18n.t.custom.warningLead}</strong>
 			{i18n.t.custom.warningBody}
+		</Banner>
+	{:else if isRemoteByUrl}
+		<Banner tone="warn" tag={i18n.t.remote.warningTag}>
+			<strong>{i18n.t.remote.warningLead}</strong>
+			{i18n.t.remote.warningBody}
 		</Banner>
 	{/if}
 	<div class="cb-cols">
@@ -82,14 +127,19 @@
 						{#if data.settings.custom_servers}
 							<option value={CUSTOM}>{i18n.t.custom.option}</option>
 						{/if}
+						{#if data.settings.custom_remotes}
+							<option value={REMOTE}>{i18n.t.remote.option}</option>
+						{/if}
 					</Select>
 				</div>
-				<SlugField id="slug" bind:value={slug} error={isCustom ? '' : error} />
+				<SlugField id="slug" bind:value={slug} error={server ? error : ''} />
 				{#if isCustom}
 					<CustomServerForm idPrefix="custom" bind:draft />
-					{#if error}
-						<p class="cb-field-error" role="alert">{error}</p>
-					{/if}
+				{:else if isRemoteByUrl}
+					<RemoteServerForm bind:draft={remoteDraft} />
+				{/if}
+				{#if error && !server}
+					<p class="cb-field-error" role="alert">{error}</p>
 				{/if}
 			</div>
 			<div class="cb-panel-foot">
@@ -102,25 +152,40 @@
 			</div>
 		</form>
 
-		{#if server && !isCustom}
+		{#if server}
 			<section class="cb-panel cb-col-side">
 				<div class="cb-panel-head">
 					<h2 class="cb-label">{i18n.t.newInstance.server}</h2>
 					<span class="cb-hint">{server.id}</span>
 				</div>
 				<dl class="cb-kv-list">
-					<div class="cb-kv">
-						<dt>{i18n.t.instance.kvMode}</dt>
-						<dd>{server.mode}</dd>
-					</div>
-					<div class="cb-kv">
-						<dt>{i18n.t.instance.kvRuntime}</dt>
-						<dd>{server.runtime}</dd>
-					</div>
-					<div class="cb-kv">
-						<dt>{i18n.t.instance.kvPackage}</dt>
-						<dd>{server.package}</dd>
-					</div>
+					{#if server.type === 'remote'}
+						<div class="cb-kv">
+							<dt>{i18n.t.remote.kvType}</dt>
+							<dd>{i18n.t.remote.typeRemote}</dd>
+						</div>
+						<div class="cb-kv">
+							<dt>{i18n.t.remote.kvAddress}</dt>
+							<dd>{server.remote_url}</dd>
+						</div>
+						<div class="cb-kv">
+							<dt>{i18n.t.remote.loginLabel}</dt>
+							<dd>{i18n.t.remote.login[loginKind(server.auth, server.env)]}</dd>
+						</div>
+					{:else}
+						<div class="cb-kv">
+							<dt>{i18n.t.instance.kvMode}</dt>
+							<dd>{server.mode}</dd>
+						</div>
+						<div class="cb-kv">
+							<dt>{i18n.t.instance.kvRuntime}</dt>
+							<dd>{server.runtime}</dd>
+						</div>
+						<div class="cb-kv">
+							<dt>{i18n.t.instance.kvPackage}</dt>
+							<dd>{server.package}</dd>
+						</div>
+					{/if}
 				</dl>
 				<div class="cb-log-head">
 					<h3 class="cb-label">{i18n.t.newInstance.variables}</h3>

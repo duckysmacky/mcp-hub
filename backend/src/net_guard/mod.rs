@@ -1,7 +1,8 @@
-//! Rejects env values that point at internal addresses (SECURITY.md T4).
+//! Rejects URLs that point at internal addresses (SECURITY.md T4).
 //!
-//! This is validation, not enforcement: the child makes its own connections, so DNS
-//! rebinding or redirects can get past it. Errors never include the value.
+//! For env values this is validation, not enforcement: the child makes its own connections,
+//! so DNS rebinding or redirects can get past it. Connections the hub itself makes go through
+//! `outbound`, which enforces the same rules. Errors never include the value.
 
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
@@ -33,21 +34,48 @@ pub async fn check_env_value(value: &str, rules: &NetworkSettings) -> Result<(),
     let Ok(url) = Url::parse(value) else {
         return Ok(());
     };
-    match url.scheme() {
-        "https" => {}
-        "http" if rules.allow_http_urls => {}
-        "http" => return Err(NetGuardError::HttpNotAllowed),
-        _ => return Ok(()),
+    if !matches!(url.scheme(), "http" | "https") {
+        return Ok(());
     }
+    check_url(&url, rules).await
+}
 
+/// Checks an absolute `http(s)://` URL, resolving its host.
+pub async fn check_url(url: &Url, rules: &NetworkSettings) -> Result<(), NetGuardError> {
+    match check_without_resolving(url, rules)? {
+        Some((domain, port)) => resolve_checked(domain, port, rules).await.map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// Checks everything that needs no lookup, and returns the name and port left to resolve.
+/// `None` means the host is an address, which passed.
+pub fn check_without_resolving<'a>(
+    url: &'a Url,
+    rules: &NetworkSettings,
+) -> Result<Option<(&'a str, u16)>, NetGuardError> {
+    if url.scheme() != "https" && !rules.allow_http_urls {
+        return Err(NetGuardError::HttpNotAllowed);
+    }
     let port = url.port_or_known_default().ok_or(NetGuardError::NoHost)?;
     // `Url` already normalizes IP spellings like `2130706433` and `0x7f.1`.
-    let addresses = match url.host().ok_or(NetGuardError::NoHost)? {
-        Host::Ipv4(address) => vec![IpAddr::V4(address)],
-        Host::Ipv6(address) => vec![IpAddr::V6(address)],
-        Host::Domain(domain) => resolve(domain, port).await?,
+    let address = match url.host().ok_or(NetGuardError::NoHost)? {
+        Host::Ipv4(address) => IpAddr::V4(address),
+        Host::Ipv6(address) => IpAddr::V6(address),
+        Host::Domain(domain) => return Ok(Some((domain, port))),
     };
-    check_addresses(&addresses, port, rules)
+    check_addresses(&[address], port, rules).map(|()| None)
+}
+
+/// Resolves a name, refusing it if any of its addresses isn't acceptable.
+pub async fn resolve_checked(
+    domain: &str,
+    port: u16,
+    rules: &NetworkSettings,
+) -> Result<Vec<IpAddr>, NetGuardError> {
+    let addresses = resolve(domain, port).await?;
+    check_addresses(&addresses, port, rules)?;
+    Ok(addresses)
 }
 
 async fn resolve(domain: &str, port: u16) -> Result<Vec<IpAddr>, NetGuardError> {
@@ -67,6 +95,9 @@ fn check_addresses(
 ) -> Result<(), NetGuardError> {
     if addresses.is_empty() {
         return Err(NetGuardError::Unresolvable);
+    }
+    if rules.allow_internal_addresses {
+        return Ok(());
     }
     for address in addresses {
         let address = address.to_canonical();

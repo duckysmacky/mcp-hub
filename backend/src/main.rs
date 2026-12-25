@@ -70,6 +70,7 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
         tracing::warn!(path = %catalog_path.display(), "no catalog file: no servers are offered");
         Catalog::parse("")?
     };
+    catalog.check_remotes(&config.public_url)?;
     if !config.settings.catalog.require_lock {
         tracing::warn!(
             "catalog.require_lock is off: servers without a lock entry get whatever their \
@@ -97,7 +98,12 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
     if has_catalog_file {
         db::instances::sync_with_catalog(&pool, &ids(enabled), &ids(disabled)).await?;
     }
-    db::instances::sync_custom_servers(&pool, catalog_settings.allow_custom_servers).await?;
+    db::instances::sync_custom_servers(
+        &pool,
+        catalog_settings.allow_custom_servers,
+        catalog_settings.allow_custom_remotes,
+    )
+    .await?;
 
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await

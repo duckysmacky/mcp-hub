@@ -1,5 +1,6 @@
 //! The JSON API for the web UI, under `/api`.
 
+pub mod connections;
 pub mod grants;
 pub mod instances;
 
@@ -18,6 +19,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .nest("/auth", auth::routes(&state))
         .merge(instances::routes())
+        .merge(connections::routes(&state))
         .merge(grants::routes())
         .merge(oauth::consent::routes())
         .layer(middleware::from_fn_with_state(state, require_same_origin))

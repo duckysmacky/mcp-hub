@@ -144,6 +144,8 @@ pub struct CatalogSettings {
     /// Lets every account define and run its own servers: code of their choice under the
     /// hub's UID. Only for hubs whose users are all trusted like the operator (SECURITY.md T11).
     pub allow_custom_servers: bool,
+    /// Lets every account add remote servers by URL. No code of theirs runs here.
+    pub allow_custom_remotes: bool,
     pub custom_install_timeout_secs: u64,
 }
 
@@ -152,6 +154,7 @@ impl Default for CatalogSettings {
         Self {
             require_lock: true,
             allow_custom_servers: false,
+            allow_custom_remotes: false,
             custom_install_timeout_secs: 300,
         }
     }
@@ -250,6 +253,9 @@ pub struct NetworkSettings {
     pub allow_http_urls: bool,
     /// Peers whose `X-Forwarded-For` is believed. Everyone else's is ignored.
     pub trusted_proxies: Vec<Cidr>,
+    /// For tests, whose servers all run on loopback. The settings file can't turn it on.
+    #[serde(skip)]
+    pub allow_internal_addresses: bool,
 }
 
 /// An address range such as `172.16.0.0/12`. A bare address is a range of one.
@@ -330,6 +336,8 @@ pub struct RateLimitSettings {
     pub oauth_authorize: u32,
     pub oauth_token: u32,
     pub oauth_revoke: u32,
+    /// Requests that make the hub call a remote server or its login service.
+    pub remote_connect: u32,
 }
 
 impl Default for RateLimitSettings {
@@ -343,6 +351,7 @@ impl Default for RateLimitSettings {
             oauth_authorize: 30,
             oauth_token: 60,
             oauth_revoke: 60,
+            remote_connect: 10,
         }
     }
 }

@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 use crate::{
     bridge::{
         http::{UpstreamParams, UpstreamProcess},
+        remote::RemoteUpstream,
         stdio::{BridgeError, BridgeSession, SessionLimits, SpawnParams},
     },
     catalog::{HttpSettings, RuntimeKind, install::ResolvedServer},
@@ -93,6 +94,8 @@ struct CrashRecord {
 struct Registry {
     sessions: HashMap<String, Arc<BridgeSession>>,
     upstreams: HashMap<i64, Arc<UpstreamProcess>>,
+    /// Remote servers in use, by instance. They have no process, so no limit counts them.
+    remotes: HashMap<i64, Arc<RemoteUpstream>>,
     recent_spawns: HashMap<i64, VecDeque<Instant>>,
     outputs: HashMap<i64, InstanceOutput>,
     crashes: HashMap<i64, CrashRecord>,
@@ -239,7 +242,7 @@ impl Supervisor {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
-            .expect("a client without TLS or custom settings always builds");
+            .expect("only fixed settings are used, and they are valid");
         Arc::new(Self {
             config,
             registry: Mutex::default(),
@@ -379,6 +382,21 @@ impl Supervisor {
         registry.upstreams.get(&instance_id).cloned()
     }
 
+    /// What's kept about an instance's remote server, starting afresh after a stop.
+    pub fn remote(&self, user_id: i64, instance_id: i64) -> Arc<RemoteUpstream> {
+        self.registry()
+            .remotes
+            .entry(instance_id)
+            .or_insert_with(|| {
+                Arc::new(RemoteUpstream {
+                    owner_user_id: user_id,
+                    stopped: self.shutting_down.child_token(),
+                    ..RemoteUpstream::default()
+                })
+            })
+            .clone()
+    }
+
     fn check_crash_backoff(&self, instance_id: i64) -> Result<(), SupervisorError> {
         let registry = self.registry();
         let Some(crash) = registry.crashes.get(&instance_id) else {
@@ -472,7 +490,8 @@ impl Supervisor {
         true
     }
 
-    /// Kills every process of an instance. Clients get 404 and re-initialize.
+    /// Kills every process of an instance and ends its open streams. Clients get 404 and
+    /// re-initialize.
     pub fn stop_instance(&self, instance_id: i64) {
         let mut registry = self.registry();
         registry.sessions.retain(|_, session| {
@@ -483,6 +502,9 @@ impl Supervisor {
         });
         if let Some(upstream) = registry.upstreams.remove(&instance_id) {
             upstream.stop();
+        }
+        if let Some(remote) = registry.remotes.remove(&instance_id) {
+            remote.stopped.cancel();
         }
         // The operator or user acted, so the next start gets a clean slate.
         registry.crashes.remove(&instance_id);
@@ -502,7 +524,12 @@ impl Supervisor {
                 .values()
                 .filter(|upstream| upstream.owner_user_id == user_id)
                 .map(|upstream| upstream.instance_id);
-            sessions.chain(upstreams).collect()
+            let remotes = registry
+                .remotes
+                .iter()
+                .filter(|(_, remote)| remote.owner_user_id == user_id)
+                .map(|(instance_id, _)| *instance_id);
+            sessions.chain(upstreams).chain(remotes).collect()
         };
         for instance_id in instance_ids {
             self.stop_instance(instance_id);

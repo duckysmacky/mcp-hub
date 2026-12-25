@@ -2,6 +2,10 @@
 
 export type Runtime = 'bun' | 'node' | 'uv' | 'binary';
 export type ServerMode = 'stdio' | 'http';
+export type ServerType = 'local' | 'remote';
+export type RemoteAuth = 'none' | 'oauth';
+/** How a remote server authenticates its users, as seen from outside. */
+export type LoginKind = 'oauth' | 'token' | 'none';
 export type SignupMode = 'enabled' | 'disabled' | 'invite-only';
 
 export interface User {
@@ -23,15 +27,23 @@ export interface EnvSpec {
 	conflicts: string[];
 }
 
-export interface CatalogServer {
+/** A local server has the first three, a remote one the last two. */
+export interface ServerSource {
+	type: ServerType | null;
+	mode: ServerMode | null;
+	runtime: Runtime | null;
+	package: string | null;
+	remote_url: string | null;
+	auth: RemoteAuth | null;
+}
+
+export interface CatalogServer extends ServerSource {
 	id: string;
-	mode: ServerMode;
-	runtime: Runtime;
-	package: string;
 	env: EnvSpec[];
 }
 
-export interface CustomServer {
+export interface CustomLocal {
+	type: 'local';
 	mode: ServerMode;
 	runtime: Runtime;
 	package: string;
@@ -41,8 +53,19 @@ export interface CustomServer {
 	http: { port_env: string; path: string; headers: Record<string, string> } | null;
 }
 
+export interface CustomRemote {
+	type: 'remote';
+	url: string;
+	auth: RemoteAuth;
+	headers: Record<string, string>;
+	env: EnvSpec[];
+}
+
+export type CustomServer = CustomLocal | CustomRemote;
+
 export interface CatalogSettings {
 	custom_servers: boolean;
+	custom_remotes: boolean;
 }
 
 export interface EnvStatus {
@@ -54,12 +77,18 @@ export interface EnvStatus {
 	value?: string;
 }
 
-export interface Instance {
+export interface Connection {
+	state: 'not_connected' | 'connected' | 'reconnect_required';
+	issuer: string | null;
+	connected_at: string | null;
+}
+
+export interface Instance extends ServerSource {
 	id: number;
 	slug: string;
 	server_id: string;
-	runtime: Runtime | null;
-	package: string | null;
+	/** Set only for a remote server with an OAuth login. */
+	connection: Connection | null;
 	enabled: boolean;
 	needs_attention: string | null;
 	url: string;
@@ -72,11 +101,9 @@ export interface Instance {
 	updated_at: string;
 }
 
-export interface InstanceStatus {
+export interface InstanceStatus extends ServerSource {
 	enabled: boolean;
 	needs_attention: string | null;
-	mode: ServerMode | null;
-	runtime: Runtime | null;
 	live_processes: number;
 	last_exit: string | null;
 	output_tail: string;

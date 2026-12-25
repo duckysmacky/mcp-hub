@@ -1,7 +1,7 @@
 import type { InstanceStatus } from '#lib/api/types.ts';
 
 export interface StatusLabel {
-	word: 'RUNNING' | 'IDLE' | 'STOPPED' | 'NEEDS ATTENTION' | 'ERROR';
+	word: 'RUNNING' | 'READY' | 'IDLE' | 'STOPPED' | 'NEEDS ATTENTION' | 'ERROR';
 	tone: 'ok' | 'idle' | 'warn' | 'err';
 }
 
@@ -20,6 +20,9 @@ export function statusLabel(status: InstanceStatus, missingRequired: string[]): 
 	}
 	if (!status.enabled) {
 		return { word: 'STOPPED', tone: 'idle' };
+	}
+	if (status.type === 'remote') {
+		return { word: 'READY', tone: 'ok' };
 	}
 	if (status.live_processes > 0) {
 		return { word: 'RUNNING', tone: 'ok' };

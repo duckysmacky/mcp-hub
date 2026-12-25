@@ -351,7 +351,7 @@ async fn turning_the_setting_off_stops_custom_servers(pool: PgPool) {
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
-    db::instances::sync_custom_servers(&pool, false)
+    db::instances::sync_custom_servers(&pool, false, true)
         .await
         .unwrap();
     let path = format!("/api/instances/{id}");
@@ -365,7 +365,7 @@ async fn turning_the_setting_off_stops_custom_servers(pool: PgPool) {
         .await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
 
-    db::instances::sync_custom_servers(&pool, true)
+    db::instances::sync_custom_servers(&pool, true, false)
         .await
         .unwrap();
     let body: Value = on.get(&path, Some(&alice)).await.json().await.unwrap();

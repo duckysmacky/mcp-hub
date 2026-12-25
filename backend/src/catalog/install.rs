@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 
 use super::{
-    Catalog, RuntimeKind, ServerTemplate,
+    Catalog, LocalServer, RuntimeKind,
     lock::{CatalogLock, LockError, LockedServer},
 };
 use crate::config::{RuntimeSettings, Settings};
@@ -40,7 +40,7 @@ pub enum InstallError {
     Lock(#[from] LockError),
 }
 
-fn failed(server: &ServerTemplate, reason: impl Into<String>) -> InstallError {
+fn failed(server: &LocalServer, reason: impl Into<String>) -> InstallError {
     InstallError::Failed {
         server: server.id.clone(),
         reason: reason.into(),
@@ -79,7 +79,7 @@ pub async fn install_all(
     runtimes: &RuntimeSettings,
 ) -> Result<HashMap<String, ResolvedServer>, InstallError> {
     let mut resolved = HashMap::new();
-    for server in catalog.servers().filter(|server| server.enabled) {
+    for server in catalog.local_servers() {
         install_server(server, lock, packages_dir, runtimes).await?;
         resolved.insert(server.id.clone(), resolve_server(server, packages_dir)?);
     }
@@ -88,7 +88,7 @@ pub async fn install_all(
 
 /// Removes a server's installed files and installs it again from the lockfile.
 pub async fn reinstall_server(
-    server: &ServerTemplate,
+    server: &LocalServer,
     lock: &CatalogLock,
     packages_dir: &Path,
     runtimes: &RuntimeSettings,
@@ -104,7 +104,7 @@ fn custom_root(settings: &Settings) -> PathBuf {
 
 /// What an installed custom server runs. An error means it needs installing first.
 pub fn resolve_custom(
-    server: &ServerTemplate,
+    server: &LocalServer,
     settings: &Settings,
 ) -> Result<ResolvedServer, InstallError> {
     resolve_server(server, &custom_root(settings))
@@ -113,7 +113,7 @@ pub fn resolve_custom(
 /// Installs a custom server from scratch. There is no committed lock, so its tree is resolved
 /// first, and then installed the same frozen way as a catalog server, with scripts off.
 pub async fn install_custom(
-    server: &ServerTemplate,
+    server: &LocalServer,
     settings: &Settings,
 ) -> Result<ResolvedServer, InstallError> {
     let root = custom_root(settings);
@@ -135,7 +135,7 @@ pub async fn remove_custom(instance_id: i64, settings: &Settings) -> std::io::Re
     }
 }
 
-async fn remove_directory(server: &ServerTemplate, directory: &Path) -> Result<(), InstallError> {
+async fn remove_directory(server: &LocalServer, directory: &Path) -> Result<(), InstallError> {
     match tokio::fs::remove_dir_all(directory).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -146,19 +146,19 @@ async fn remove_directory(server: &ServerTemplate, directory: &Path) -> Result<(
     }
 }
 
-async fn write_file(server: &ServerTemplate, path: &Path, text: &str) -> Result<(), InstallError> {
+async fn write_file(server: &LocalServer, path: &Path, text: &str) -> Result<(), InstallError> {
     tokio::fs::write(path, text)
         .await
         .map_err(|e| failed(server, format!("writing {}: {e}", path.display())))
 }
 
-async fn create_directory(server: &ServerTemplate, directory: &Path) -> Result<(), InstallError> {
+async fn create_directory(server: &LocalServer, directory: &Path) -> Result<(), InstallError> {
     tokio::fs::create_dir_all(directory)
         .await
         .map_err(|e| failed(server, format!("creating {}: {e}", directory.display())))
 }
 
-fn bun_manifest(server: &ServerTemplate) -> Result<String, InstallError> {
+fn bun_manifest(server: &LocalServer) -> Result<String, InstallError> {
     let (name, version) = server.package_parts().map_err(|e| failed(server, e))?;
     Ok(json!({ "private": true, "dependencies": { name: version } }).to_string())
 }
@@ -180,7 +180,7 @@ fn uv_command(runtimes: &RuntimeSettings, packages_dir: &Path, directory: &Path)
 /// Installs exactly what the lockfile lists. `--only-binary` is Python's
 /// `--ignore-scripts`: no package code runs at install.
 async fn install_server(
-    server: &ServerTemplate,
+    server: &LocalServer,
     lock: &CatalogLock,
     packages_dir: &Path,
     runtimes: &RuntimeSettings,
@@ -260,7 +260,7 @@ async fn lock_missing(
     work_dir: &Path,
     runtimes: &RuntimeSettings,
 ) -> Result<(), InstallError> {
-    for server in catalog.servers().filter(|server| server.enabled) {
+    for server in catalog.local_servers() {
         if lock.get(&server.id).is_some() {
             continue;
         }
@@ -271,7 +271,7 @@ async fn lock_missing(
 }
 
 async fn lock_entry(
-    server: &ServerTemplate,
+    server: &LocalServer,
     packages_dir: &Path,
     work_dir: &Path,
     runtimes: &RuntimeSettings,
@@ -290,7 +290,7 @@ async fn lock_entry(
 }
 
 async fn lock_server(
-    server: &ServerTemplate,
+    server: &LocalServer,
     packages_dir: &Path,
     directory: &Path,
     runtimes: &RuntimeSettings,
@@ -341,7 +341,7 @@ async fn lock_server(
 }
 
 /// The SHA-256 of a binary server's file, in hex: all a binary's lock needs to hold.
-async fn binary_hash(server: &ServerTemplate) -> Result<String, InstallError> {
+async fn binary_hash(server: &LocalServer) -> Result<String, InstallError> {
     let path = binary_path(server)?;
     // Reachable from a request through custom servers, and a binary can be large.
     let hashed = tokio::task::spawn_blocking(move || {
@@ -361,7 +361,7 @@ async fn binary_hash(server: &ServerTemplate) -> Result<String, InstallError> {
 
 /// Finds a binary server's file: an absolute `package` as is, a bare name on the hub's own
 /// `PATH`, then the children's. Children run it by this path, so their `PATH` stays the hub's.
-fn binary_path(server: &ServerTemplate) -> Result<PathBuf, InstallError> {
+fn binary_path(server: &LocalServer) -> Result<PathBuf, InstallError> {
     let package = Path::new(&server.package);
     let path = if package.is_absolute() {
         package.to_owned()
@@ -395,7 +395,7 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-fn utf8_output(server: &ServerTemplate, output: Vec<u8>) -> Result<String, InstallError> {
+fn utf8_output(server: &LocalServer, output: Vec<u8>) -> Result<String, InstallError> {
     String::from_utf8(output).map_err(|_| failed(server, "the tool's output isn't UTF-8"))
 }
 
@@ -412,7 +412,7 @@ fn installer(program: &Path, directory: &Path) -> Command {
 }
 
 /// Runs a package tool and returns its stdout.
-async fn run(server: &ServerTemplate, mut command: Command) -> Result<Vec<u8>, InstallError> {
+async fn run(server: &LocalServer, mut command: Command) -> Result<Vec<u8>, InstallError> {
     let program = command.as_std().get_program().to_owned();
     let output = command
         .output()
@@ -433,7 +433,7 @@ async fn run(server: &ServerTemplate, mut command: Command) -> Result<Vec<u8>, I
 
 /// Finds what an installed server runs.
 pub fn resolve_server(
-    server: &ServerTemplate,
+    server: &LocalServer,
     packages_dir: &Path,
 ) -> Result<ResolvedServer, InstallError> {
     let directory = packages_dir.join(&server.id);
@@ -461,7 +461,7 @@ pub fn resolve_server(
 
 /// Finds the script from the installed package's `bin` field.
 pub fn resolve_bin_script(
-    server: &ServerTemplate,
+    server: &LocalServer,
     packages_dir: &Path,
 ) -> Result<PathBuf, InstallError> {
     let (name, _) = server.package_parts().map_err(|e| failed(server, e))?;
@@ -539,6 +539,10 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    fn local(catalog: &Catalog) -> &LocalServer {
+        catalog.get("demo").unwrap().local().unwrap()
+    }
+
     fn catalog(package: &str, bin: Option<&str>) -> Catalog {
         let bin_line = bin.map_or(String::new(), |name| format!("bin = \"{name}\""));
         Catalog::parse(&format!(
@@ -567,7 +571,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let script = write_package(root.path(), "@s/demo", json!({ "bin": "dist/cli.js" }));
         let catalog = catalog("@s/demo@1.0.0", None);
-        let server = catalog.get("demo").unwrap();
+        let server = local(&catalog);
         assert_eq!(resolve_bin_script(server, root.path()).unwrap(), script);
 
         write_package(
@@ -589,7 +593,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            resolve_bin_script(named.get("demo").unwrap(), root.path()).unwrap(),
+            resolve_bin_script(local(&named), root.path()).unwrap(),
             script
         );
     }
@@ -599,18 +603,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let named = catalog("demo@1.0.0", Some("nope"));
         write_package(root.path(), "demo", json!({ "bin": "dist/cli.js" }));
-        assert!(resolve_bin_script(named.get("demo").unwrap(), root.path()).is_err());
+        assert!(resolve_bin_script(local(&named), root.path()).is_err());
 
         std::fs::write(root.path().join("outside.js"), "").unwrap();
         write_package(root.path(), "demo", json!({ "bin": "../../../outside.js" }));
         let catalog = catalog("demo@1.0.0", None);
-        let error = resolve_bin_script(catalog.get("demo").unwrap(), root.path()).unwrap_err();
+        let error = resolve_bin_script(local(&catalog), root.path()).unwrap_err();
         assert!(error.to_string().contains("outside the package"));
     }
 
     fn lock_of(catalog: &Catalog, text: &str) -> CatalogLock {
         let mut lock = CatalogLock::default();
-        for server in catalog.servers() {
+        for server in catalog.local_servers() {
             lock.insert(
                 server.id.clone(),
                 LockedServer {
@@ -792,7 +796,7 @@ touch node_modules/demo/cli.js
 
         let catalog = catalog("demo@1.2.3", None);
         reinstall_server(
-            catalog.get("demo").unwrap(),
+            local(&catalog),
             &lock_of(&catalog, "tree"),
             &packages,
             &runtimes_with(&fake_bun),
@@ -913,7 +917,7 @@ echo 'demo-pkg==1.2 --hash=sha256:abc'
         for path in cases {
             let catalog = binary_catalog(path);
             assert!(
-                resolve_server(catalog.get("demo").unwrap(), root.path()).is_err(),
+                resolve_server(local(&catalog), root.path()).is_err(),
                 "{}",
                 path.display()
             );
