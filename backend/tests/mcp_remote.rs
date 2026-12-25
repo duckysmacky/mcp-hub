@@ -637,9 +637,10 @@ async fn an_answer_from_the_wrong_service_is_refused(pool: PgPool) {
 async fn services_the_hub_cannot_trust_are_refused(pool: PgPool) {
     let connected = with_oauth(pool, Behaviour::default()).await;
     type Change = fn(&mut Behaviour);
-    let cases: [(Change, &str); 5] = [
+    let cases: [(Change, &str); 6] = [
         (|b| b.pkce = false, "PKCE"),
         (|b| b.registration = false, "access token"),
+        (|b| b.refuses_redirect = true, "this hub's address"),
         (
             |b| b.issuer = Some("https://other.example".to_owned()),
             "doesn't offer a login",

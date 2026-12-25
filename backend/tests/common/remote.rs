@@ -48,6 +48,8 @@ pub struct Behaviour {
     pub expire_account: Option<String>,
 
     pub registration: bool,
+    /// Registration fails because the redirect address isn't on the service's list.
+    pub refuses_redirect: bool,
     pub pkce: bool,
     pub issuer: Option<String>,
     pub resource: Option<String>,
@@ -71,6 +73,7 @@ impl Default for Behaviour {
             paginated_tools: false,
             expire_account: None,
             registration: true,
+            refuses_redirect: false,
             pkce: true,
             issuer: None,
             resource: None,
@@ -472,6 +475,10 @@ async fn service_metadata(State(remote): State<FakeRemote>) -> Response {
 
 async fn register(State(remote): State<FakeRemote>, body: Bytes) -> Response {
     let request: Value = serde_json::from_slice(&body).unwrap();
+    if remote.behaviour().refuses_redirect {
+        let body = json!({ "error": "invalid_redirect_uri", "error_description": "service text" });
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+    }
     let mut client = request.clone();
     client["client_id"] = json!(remote.next("client"));
     if request["token_endpoint_auth_method"] != "none" {

@@ -808,6 +808,10 @@ export const ru: Messages = {
 		],
 		[/^the login service refused the hub$/, () => 'Сервис входа отказал хабу.'],
 		[
+			/^the login service doesn't accept this hub's address/,
+			() => 'Сервис входа не принимает адрес этого хаба. Используйте токен доступа.'
+		],
+		[
 			/^profile name must be between 1 and 40 characters$/,
 			() => 'Имя профиля должно быть от 1 до 40 символов.'
 		],

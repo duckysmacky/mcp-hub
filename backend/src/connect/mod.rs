@@ -44,6 +44,8 @@ pub enum ConnectError {
     NoRegistration,
     #[error("the login service refused the hub")]
     Refused,
+    #[error("the login service doesn't accept this hub's address; use an access token instead")]
+    AddressRefused,
     #[error(transparent)]
     Internal(#[from] ApiError),
 }

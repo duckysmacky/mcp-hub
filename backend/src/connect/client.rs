@@ -55,6 +55,15 @@ pub struct ClientCredentials {
     auth_method: AuthMethod,
 }
 
+/// Why a service refused a registration (RFC 7591).
+#[derive(Default, Deserialize)]
+struct Refusal {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    error_description: String,
+}
+
 #[derive(Deserialize)]
 struct Registered {
     client_id: String,
@@ -99,8 +108,20 @@ pub async fn register(
         .body(body.to_string());
     let (status, body) = read_response(request).await?;
     if !status.is_success() {
-        tracing::warn!(%status, "a login service refused to register the hub");
-        return Err(ConnectError::Refused);
+        let refusal: Refusal = body
+            .and_then(|body| serde_json::from_slice(&body).ok())
+            .unwrap_or_default();
+        // The request holds no secrets, so the service can't echo any back.
+        tracing::warn!(
+            %status,
+            error = %shortened(&refusal.error),
+            description = %shortened(&refusal.error_description),
+            "a login service refused to register the hub"
+        );
+        return Err(match refusal.error.as_str() {
+            "invalid_redirect_uri" => ConnectError::AddressRefused,
+            _ => ConnectError::Refused,
+        });
     }
     let registered: Registered = body
         .and_then(|body| serde_json::from_slice(&body).ok())
@@ -118,6 +139,11 @@ pub async fn register(
         secret: registered.client_secret,
         auth_method,
     })
+}
+
+/// Keeps a service's own text from flooding the log.
+fn shortened(text: &str) -> String {
+    text.chars().take(200).collect()
 }
 
 pub fn authorize_url(
