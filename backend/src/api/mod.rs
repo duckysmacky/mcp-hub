@@ -1,5 +1,6 @@
 //! The JSON API for the web UI, under `/api`.
 
+pub mod admin;
 pub mod connections;
 pub mod grants;
 pub mod instances;
@@ -18,6 +19,7 @@ use crate::{app_state::AppState, auth, oauth};
 pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .nest("/auth", auth::routes(&state))
+        .nest("/admin", admin::routes())
         .merge(instances::routes())
         .merge(connections::routes(&state))
         .merge(grants::routes())

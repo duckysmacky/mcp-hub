@@ -303,12 +303,13 @@ pub async fn sync_with_catalog(
 
 /// Flags custom instances whose owner is not allowed to run that kind of custom server, and
 /// clears the flag for owners who are allowed. Returning instances stay disabled until started again.
+/// Returns the ids of instances that were newly disabled.
 pub async fn sync_custom_servers(
     pool: &PgPool,
     local_allowed: bool,
     remote_allowed: bool,
     admin_allowed: bool,
-) -> Result<(), sqlx::Error> {
+) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query!(
         "UPDATE instances
          SET needs_attention = NULL, updated_at = now()
@@ -324,7 +325,7 @@ pub async fn sync_custom_servers(
     )
     .execute(pool)
     .await?;
-    sqlx::query!(
+    sqlx::query_scalar!(
         "UPDATE instances
          SET enabled = false, needs_attention = 'custom_disabled', updated_at = now()
          FROM users
@@ -332,14 +333,14 @@ pub async fn sync_custom_servers(
            AND instances.custom IS NOT NULL
            AND instances.needs_attention IS DISTINCT FROM 'custom_disabled'
            AND NOT ((CASE WHEN instances.custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END)
-                    OR ($3 AND users.is_admin))",
+                    OR ($3 AND users.is_admin))
+         RETURNING instances.id",
         local_allowed,
         remote_allowed,
         admin_allowed,
     )
-    .execute(pool)
-    .await?;
-    Ok(())
+    .fetch_all(pool)
+    .await
 }
 
 /// The ids of custom instances owned by a specific user.
