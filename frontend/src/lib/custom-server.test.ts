@@ -5,7 +5,9 @@ import {
 	emptyDraft,
 	emptyEnvSpec,
 	emptyRemoteDraft,
-	remoteDefinitionOf
+	remoteDefinitionOf,
+	removeEnvSpec,
+	toggleConflict
 } from './custom-server.ts';
 
 describe('custom server drafts', () => {
@@ -74,6 +76,27 @@ describe('custom server drafts', () => {
 			http: { port_env: 'HTTP_PORT', path: '/rpc', headers: { 'X-A': '{A}' } }
 		};
 		expect(definitionOf(draftOf(definition))).toEqual(definition);
+	});
+
+	it('maintains symmetric conflicts and cleans them up on removal', () => {
+		const draft = emptyDraft();
+		draft.package = 'demo@1.0.0';
+		draft.env = [
+			{ ...emptyEnvSpec(), name: 'TOKEN' },
+			{ ...emptyEnvSpec(), name: 'USERNAME' },
+			{ ...emptyEnvSpec(), name: 'PASSWORD' }
+		];
+
+		toggleConflict(draft.env, 0, 'USERNAME');
+		toggleConflict(draft.env, 0, 'PASSWORD');
+		expect(draft.env[0]?.conflicts).toEqual(['USERNAME', 'PASSWORD']);
+		expect(draft.env[1]?.conflicts).toEqual(['TOKEN']);
+		expect(draft.env[2]?.conflicts).toEqual(['TOKEN']);
+
+		removeEnvSpec(draft.env, 1);
+		const definition = definitionOf(draft);
+		expect(definition.env[0]?.conflicts).toEqual(['PASSWORD']);
+		expect(definition.env[1]?.conflicts).toEqual(['TOKEN']);
 	});
 });
 

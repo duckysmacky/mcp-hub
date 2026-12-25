@@ -71,7 +71,7 @@ export function draftOf(server: CustomLocal): CustomServerDraft {
 	};
 }
 
-function parseHeaders(text: string): Record<string, string> {
+export function parseHeaders(text: string): Record<string, string> {
 	const headers: Record<string, string> = {};
 	for (const line of text.split('\n')) {
 		const separator = line.indexOf(':');
@@ -84,6 +84,73 @@ function parseHeaders(text: string): Record<string, string> {
 	return headers;
 }
 
+export function formatHeaders(headers: Record<string, string> | null | undefined): string {
+	return Object.entries(headers ?? {})
+		.map(([name, template]) => `${name}: ${template}`)
+		.join('\n');
+}
+
+/** Toggles a symmetric conflict between `env[index]` and the variable named `otherName`. */
+export function toggleConflict(env: EnvSpecDraft[], index: number, otherName: string): void {
+	const current = env[index];
+	if (!current) return;
+	const currentName = current.name.trim();
+	const target = env.find((spec, i) => i !== index && spec.name.trim() === otherName);
+	if (!currentName || !target) return;
+
+	const exists = current.conflicts.includes(otherName);
+	if (exists) {
+		current.conflicts = current.conflicts.filter((name) => name !== otherName);
+		target.conflicts = target.conflicts.filter((name) => name !== currentName);
+	} else {
+		current.conflicts = [...current.conflicts, otherName];
+		if (!target.conflicts.includes(currentName)) {
+			target.conflicts = [...target.conflicts, currentName];
+		}
+	}
+}
+
+/** Removes a variable and cleans up any conflict references pointing to it. */
+export function removeEnvSpec(env: EnvSpecDraft[], index: number): void {
+	const [removed] = env.splice(index, 1);
+	const removedName = removed?.name.trim();
+	if (!removedName) return;
+	for (const spec of env) {
+		spec.conflicts = spec.conflicts.filter((name) => name !== removedName);
+	}
+}
+
+export function normalizeEnvSpecs(draftEnv: EnvSpecDraft[]): EnvSpec[] {
+	const validNames = new Set(draftEnv.map((spec) => spec.name.trim()).filter(Boolean));
+	const env = draftEnv.map(({ enumText, ...spec }) => {
+		const name = spec.name.trim();
+		return {
+			...spec,
+			name,
+			enum_values:
+				spec.type === 'enum'
+					? enumText
+							.split(',')
+							.map((value) => value.trim())
+							.filter(Boolean)
+					: [],
+			conflicts: Array.from(
+				new Set(spec.conflicts.filter((other) => other !== name && validNames.has(other)))
+			)
+		};
+	});
+	// Enforce symmetry in case a variable was renamed after its conflicts were toggled.
+	for (const spec of env) {
+		for (const otherName of spec.conflicts) {
+			const other = env.find((candidate) => candidate.name === otherName);
+			if (other && !other.conflicts.includes(spec.name)) {
+				other.conflicts.push(spec.name);
+			}
+		}
+	}
+	return env;
+}
+
 export function definitionOf(draft: CustomServerDraft): CustomLocal {
 	return {
 		type: 'local',
@@ -92,17 +159,7 @@ export function definitionOf(draft: CustomServerDraft): CustomLocal {
 		package: draft.package.trim(),
 		bin: draft.runtime === 'binary' ? null : draft.bin.trim() || null,
 		bin_args: draft.args.split('\n').filter((arg) => arg.trim()),
-		env: draft.env.map(({ enumText, ...spec }) => ({
-			...spec,
-			name: spec.name.trim(),
-			enum_values:
-				spec.type === 'enum'
-					? enumText
-							.split(',')
-							.map((value) => value.trim())
-							.filter(Boolean)
-					: []
-		})),
+		env: normalizeEnvSpecs(draft.env),
 		http:
 			draft.mode === 'http'
 				? {

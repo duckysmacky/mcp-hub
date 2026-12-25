@@ -59,6 +59,15 @@
 			{i18n.t.nav.users}
 		</a>
 	{/if}
+	{#if data.user?.admin_capabilities.manage_catalog}
+		<a
+			class={className}
+			href={resolve('/(app)/catalog')}
+			aria-current={inSection('/catalog') ? 'page' : undefined}
+		>
+			{i18n.t.nav.catalog}
+		</a>
+	{/if}
 	{#if data.user?.admin_capabilities.manage_config}
 		<a
 			class={className}
