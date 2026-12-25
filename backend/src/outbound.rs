@@ -45,8 +45,10 @@ impl Outbound {
     }
 
     pub fn from_network(rules: &NetworkSettings) -> Self {
-        let mut settings = crate::config::Settings::default();
-        settings.network = rules.clone();
+        let settings = crate::config::Settings {
+            network: rules.clone(),
+            ..Default::default()
+        };
         Self::new(SharedSettings::new(settings))
     }
 

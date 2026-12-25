@@ -560,7 +560,11 @@ impl Catalog {
 
     pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
         let file = CatalogFile {
-            server: self.servers.values().map(ServerEntry::from_template).collect(),
+            server: self
+                .servers
+                .values()
+                .map(ServerEntry::from_template)
+                .collect(),
         };
         toml::to_string_pretty(&file)
     }

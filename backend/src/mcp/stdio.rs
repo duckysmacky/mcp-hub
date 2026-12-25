@@ -75,7 +75,7 @@ async fn initialize(
         Ok(resolved) => resolved,
         Err(reason) => return Ok(json_error(&id, &reason)),
     };
-    let secrets = secret_values(&target.template, &values);
+    let secrets = secret_values(target.template, &values);
 
     let started = target
         .state
@@ -87,7 +87,7 @@ async fn initialize(
             runtime: server.runtime,
             server: &resolved,
             args: &server.bin_args,
-            env: declared_process_env(&target.template, values),
+            env: declared_process_env(target.template, values),
             secrets,
         })
         .await;

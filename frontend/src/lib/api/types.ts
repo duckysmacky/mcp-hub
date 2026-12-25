@@ -196,6 +196,7 @@ export interface EditableSettings {
 	catalog: {
 		require_lock: boolean;
 		allow_custom_servers: boolean;
+		allow_custom_remotes: boolean;
 		custom_install_timeout_secs: number;
 	};
 	limits: {
@@ -231,6 +232,7 @@ export interface EditableSettings {
 		oauth_authorize: number;
 		oauth_token: number;
 		oauth_revoke: number;
+		remote_connect: number;
 	};
 	audit: {
 		retention_days: number;
@@ -284,13 +286,17 @@ export interface AdminConfig {
 export interface AdminCatalogServer {
 	id: string;
 	enabled: boolean;
-	mode: ServerMode;
-	runtime: Runtime;
-	package: string;
+	type: ServerType;
+	env: EnvSpec[];
+	mode: ServerMode | null;
+	runtime: Runtime | null;
+	package: string | null;
 	bin: string | null;
 	bin_args: string[];
-	env: EnvSpec[];
 	http: { port_env: string; path: string; headers: Record<string, string> } | null;
+	url: string | null;
+	auth: RemoteAuth | null;
+	headers: Record<string, string>;
 	locked: boolean;
 	instance_count: number;
 }

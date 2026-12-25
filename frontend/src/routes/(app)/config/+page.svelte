@@ -17,6 +17,7 @@
 		signup: SignupMode;
 		require_lock: boolean;
 		allow_custom_servers: boolean;
+		allow_custom_remotes: boolean;
 		custom_install_timeout_secs: number;
 		max_processes_per_user: number;
 		max_sessions_per_instance: number;
@@ -45,6 +46,7 @@
 		rl_oauth_authorize: number;
 		rl_oauth_token: number;
 		rl_oauth_revoke: number;
+		rl_remote_connect: number;
 		access_token_ttl_secs: number;
 		refresh_token_ttl_secs: number;
 		auth_code_ttl_secs: number;
@@ -60,6 +62,7 @@
 			signup: editable.server.signup,
 			require_lock: editable.catalog.require_lock,
 			allow_custom_servers: editable.catalog.allow_custom_servers,
+			allow_custom_remotes: editable.catalog.allow_custom_remotes,
 			custom_install_timeout_secs: editable.catalog.custom_install_timeout_secs,
 			max_processes_per_user: editable.limits.max_processes_per_user,
 			max_sessions_per_instance: editable.limits.max_sessions_per_instance,
@@ -88,6 +91,7 @@
 			rl_oauth_authorize: editable.rate_limits.oauth_authorize,
 			rl_oauth_token: editable.rate_limits.oauth_token,
 			rl_oauth_revoke: editable.rate_limits.oauth_revoke,
+			rl_remote_connect: editable.rate_limits.remote_connect,
 			access_token_ttl_secs: editable.oauth.access_token_ttl_secs,
 			refresh_token_ttl_secs: editable.oauth.refresh_token_ttl_secs,
 			auth_code_ttl_secs: editable.oauth.auth_code_ttl_secs,
@@ -112,6 +116,7 @@
 			catalog: {
 				require_lock: draft.require_lock,
 				allow_custom_servers: draft.allow_custom_servers,
+				allow_custom_remotes: draft.allow_custom_remotes,
 				custom_install_timeout_secs: Number(draft.custom_install_timeout_secs)
 			},
 			limits: {
@@ -146,7 +151,8 @@
 				oauth_register: Number(draft.rl_oauth_register),
 				oauth_authorize: Number(draft.rl_oauth_authorize),
 				oauth_token: Number(draft.rl_oauth_token),
-				oauth_revoke: Number(draft.rl_oauth_revoke)
+				oauth_revoke: Number(draft.rl_oauth_revoke),
+				remote_connect: Number(draft.rl_remote_connect)
 			},
 			audit: {
 				retention_days: Number(draft.audit_retention_days)
@@ -262,6 +268,17 @@
 				>
 					<span class="cb-toggle-track"><span class="cb-toggle-thumb"></span></span>
 					<span class="cb-toggle-text">{t.allowCustomServers}</span>
+				</button>
+				<button
+					class="cb-toggle"
+					type="button"
+					role="switch"
+					aria-checked={draft.allow_custom_remotes}
+					disabled={!current.writable}
+					onclick={() => (draft.allow_custom_remotes = !draft.allow_custom_remotes)}
+				>
+					<span class="cb-toggle-track"><span class="cb-toggle-thumb"></span></span>
+					<span class="cb-toggle-text">{t.allowCustomRemotes}</span>
 				</button>
 			</div>
 			<div class="grid">
@@ -641,6 +658,18 @@
 						min="1"
 						disabled={!current.writable}
 						bind:value={draft.rl_oauth_revoke}
+						required
+					/>
+				</div>
+				<div class="cb-field">
+					<label class="cb-label" for="cfg-rl-remote">{t.rlRemoteConnect}</label>
+					<input
+						class="cb-input"
+						id="cfg-rl-remote"
+						type="number"
+						min="1"
+						disabled={!current.writable}
+						bind:value={draft.rl_remote_connect}
 						required
 					/>
 				</div>

@@ -249,8 +249,8 @@ async fn delete_server(
         .filter(|server| server.id != id)
         .cloned()
         .collect();
-    let next_catalog =
-        Catalog::from_servers(remaining).map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    let next_catalog = Catalog::from_servers(remaining)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let mut next_lock = current.lock.clone();
     next_lock.remove(&id);
     let mut next_bin_scripts = current.bin_scripts.clone();

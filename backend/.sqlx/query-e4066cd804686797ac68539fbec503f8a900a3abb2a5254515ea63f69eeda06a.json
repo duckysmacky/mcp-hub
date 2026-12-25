@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instances\n         SET enabled = false, needs_attention = 'custom_disabled', updated_at = now()\n         FROM users\n         WHERE instances.user_id = users.id\n           AND instances.custom IS NOT NULL\n           AND instances.needs_attention IS DISTINCT FROM 'custom_disabled'\n           AND NOT ((CASE WHEN instances.custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END)\n                    OR ($3 AND users.is_admin))\n         RETURNING instances.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "instances",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e4066cd804686797ac68539fbec503f8a900a3abb2a5254515ea63f69eeda06a"
+}

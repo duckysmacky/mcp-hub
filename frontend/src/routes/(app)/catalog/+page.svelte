@@ -1,11 +1,22 @@
 <script lang="ts">
 	import { api, messageOf } from '#lib/api/client.ts';
-	import type { AdminCatalogServer } from '#lib/api/types.ts';
+	import type { AdminCatalogServer, RemoteAuth, ServerType } from '#lib/api/types.ts';
 	import Banner from '#lib/components/Banner.svelte';
 	import Button from '#lib/components/Button.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import CustomServerForm from '#lib/components/CustomServerForm.svelte';
-	import { definitionOf, draftOf, emptyDraft, type CustomServerDraft } from '#lib/custom-server.ts';
+	import EnvSpecList from '#lib/components/EnvSpecList.svelte';
+	import Select from '#lib/components/Select.svelte';
+	import {
+		definitionOf,
+		draftOf,
+		emptyDraft,
+		formatHeaders,
+		normalizeEnvSpecs,
+		parseHeaders,
+		type CustomServerDraft,
+		type EnvSpecDraft
+	} from '#lib/custom-server.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import { toasts } from '#lib/toasts.svelte.ts';
 	import { invalidateAll } from '$app/navigation';
@@ -15,9 +26,25 @@
 
 	const t = $derived(i18n.t.adminCatalog);
 
-	type EditorState =
-		| { mode: 'create'; id: string; enabled: boolean; draft: CustomServerDraft }
-		| { mode: 'edit'; id: string; enabled: boolean; draft: CustomServerDraft };
+	interface RemoteCatalogDraft {
+		url: string;
+		auth: RemoteAuth;
+		headers: string;
+		env: EnvSpecDraft[];
+	}
+
+	function emptyRemoteCatalogDraft(): RemoteCatalogDraft {
+		return { url: '', auth: 'none', headers: '', env: [] };
+	}
+
+	interface EditorState {
+		mode: 'create' | 'edit';
+		id: string;
+		enabled: boolean;
+		serverType: ServerType;
+		localDraft: CustomServerDraft;
+		remoteDraft: RemoteCatalogDraft;
+	}
 
 	let editor = $state<EditorState | null>(null);
 	let saving = $state(false);
@@ -36,25 +63,43 @@
 			mode: 'create',
 			id: '',
 			enabled: true,
-			draft: emptyDraft()
+			serverType: 'local',
+			localDraft: emptyDraft(),
+			remoteDraft: emptyRemoteCatalogDraft()
 		};
 	}
 
 	function startEdit(server: AdminCatalogServer) {
 		saveError = '';
+		const localDraft =
+			server.type === 'local' && server.mode && server.runtime && server.package
+				? draftOf({
+						type: 'local',
+						mode: server.mode,
+						runtime: server.runtime,
+						package: server.package,
+						bin: server.bin,
+						bin_args: server.bin_args,
+						env: server.env,
+						http: server.http
+					})
+				: emptyDraft();
+		const remoteDraft: RemoteCatalogDraft =
+			server.type === 'remote'
+				? {
+						url: server.url ?? '',
+						auth: server.auth ?? 'none',
+						headers: formatHeaders(server.headers),
+						env: server.env.map((spec) => ({ ...spec, enumText: spec.enum_values.join(', ') }))
+					}
+				: emptyRemoteCatalogDraft();
 		editor = {
 			mode: 'edit',
 			id: server.id,
 			enabled: server.enabled,
-			draft: draftOf({
-				mode: server.mode,
-				runtime: server.runtime,
-				package: server.package,
-				bin: server.bin,
-				bin_args: server.bin_args,
-				env: server.env,
-				http: server.http
-			})
+			serverType: server.type,
+			localDraft,
+			remoteDraft
 		};
 	}
 
@@ -69,26 +114,35 @@
 		saving = true;
 		saveError = '';
 		try {
-			const definition = definitionOf($state.snapshot(editor.draft));
 			const targetId = editor.id.trim();
+			const isLocal = editor.serverType === 'local';
+			const payload = isLocal
+				? {
+						enabled: editor.enabled,
+						...definitionOf($state.snapshot(editor.localDraft))
+					}
+				: {
+						enabled: editor.enabled,
+						type: 'remote' as const,
+						url: editor.remoteDraft.url.trim(),
+						auth: editor.remoteDraft.auth,
+						headers: parseHeaders(editor.remoteDraft.headers),
+						env: normalizeEnvSpecs($state.snapshot(editor.remoteDraft.env))
+					};
 			if (editor.mode === 'create') {
 				await api.post<AdminCatalogServer>('/admin/catalog/servers', {
 					id: targetId,
-					enabled: editor.enabled,
-					...definition
+					...payload
 				});
 			} else {
 				await api.put<AdminCatalogServer>(
 					`/admin/catalog/servers/${encodeURIComponent(targetId)}`,
-					{
-						enabled: editor.enabled,
-						...definition
-					}
+					payload
 				);
 			}
 			await invalidateAll();
 			editor = null;
-			toasts.show('ok', t.saved(targetId));
+			toasts.show('ok', isLocal ? t.saved(targetId) : t.savedRemote(targetId));
 		} catch (failure) {
 			saveError = messageOf(failure);
 		} finally {
@@ -180,6 +234,13 @@
 					/>
 					<span class="cb-field-help" id="catalog-server-id-help">{t.serverIdHelp}</span>
 				</div>
+				<div class="cb-field">
+					<label class="cb-label" for="catalog-server-type">{t.serverType}</label>
+					<Select id="catalog-server-type" bind:value={editor.serverType}>
+						<option value="local">{t.typeLocal}</option>
+						<option value="remote">{t.typeRemote}</option>
+					</Select>
+				</div>
 				<div class="cb-field enabled-field">
 					<span class="cb-label">{t.enabledLabel}</span>
 					<button
@@ -200,7 +261,56 @@
 				</div>
 			</div>
 
-			<CustomServerForm idPrefix="catalog" bind:draft={editor.draft} />
+			{#if editor.serverType === 'local'}
+				<CustomServerForm idPrefix="catalog" bind:draft={editor.localDraft} />
+			{:else}
+				<div class="remote-fields">
+					<div class="cb-field">
+						<label class="cb-label" for="catalog-remote-url">{t.remoteUrl}</label>
+						<input
+							class="cb-input"
+							id="catalog-remote-url"
+							type="url"
+							bind:value={editor.remoteDraft.url}
+							placeholder="https://mcp.example.com/mcp"
+							autocapitalize="none"
+							autocomplete="off"
+							spellcheck="false"
+							required
+							aria-describedby="catalog-remote-url-help"
+						/>
+						<span class="cb-field-help" id="catalog-remote-url-help">{t.remoteUrlHelp}</span>
+					</div>
+					<div class="cb-field">
+						<label class="cb-label" for="catalog-remote-auth">{t.remoteAuth}</label>
+						<Select id="catalog-remote-auth" bind:value={editor.remoteDraft.auth}>
+							<option value="none">{t.remoteAuthNone}</option>
+							<option value="oauth">{t.remoteAuthOauth}</option>
+						</Select>
+					</div>
+					<div class="cb-field">
+						<label class="cb-label" for="catalog-remote-headers">{t.remoteHeaders}</label>
+						<textarea
+							class="cb-input text"
+							id="catalog-remote-headers"
+							rows="2"
+							bind:value={editor.remoteDraft.headers}
+							placeholder={'Authorization: Bearer {MY_TOKEN}'}
+							autocapitalize="none"
+							autocomplete="off"
+							spellcheck="false"
+							aria-describedby="catalog-remote-headers-help"></textarea>
+						<span class="cb-field-help" id="catalog-remote-headers-help">
+							{t.remoteHeadersHelp}
+						</span>
+					</div>
+					<EnvSpecList
+						idPrefix="catalog-remote"
+						bind:env={editor.remoteDraft.env}
+						help={t.remoteVariablesHelp}
+					/>
+				</div>
+			{/if}
 
 			{#if saveError}
 				<p class="cb-field-error" role="alert">{saveError}</p>
@@ -208,7 +318,11 @@
 		</div>
 		<div class="cb-panel-foot">
 			<Button type="submit" variant="primary" busy={saving}>
-				{saving ? t.savingAndLocking : t.saveAndLock}
+				{#if editor.serverType === 'local'}
+					{saving ? t.savingAndLocking : t.saveAndLock}
+				{:else}
+					{saving ? t.savingRemote : t.saveRemote}
+				{/if}
 			</Button>
 			<Button variant="ghost" onclick={cancelEdit}>{i18n.t.common.cancel}</Button>
 		</div>
@@ -234,18 +348,25 @@
 							<span class={['cb-badge', server.enabled ? 'cb-badge--ok' : 'cb-badge--idle']}>
 								[ {server.enabled ? t.statusEnabled : t.statusDisabled} ]
 							</span>
-							{#if server.enabled}
+							<span class="cb-tag">{server.type}</span>
+							{#if server.type === 'local' && server.enabled}
 								<span class={['cb-tag', server.locked ? '' : 'cb-tag--warn']}>
 									{server.locked ? t.lockedTag : t.unlockedTag}
 								</span>
 							{/if}
 						</div>
 						<div class="cb-meta">
-							<span>{server.mode}</span>
-							<span class="cb-meta-sep">/</span>
-							<span>{server.runtime}</span>
-							<span class="cb-meta-sep">/</span>
-							<span class="pkg">{server.package}</span>
+							{#if server.type === 'local'}
+								<span>{server.mode}</span>
+								<span class="cb-meta-sep">/</span>
+								<span>{server.runtime}</span>
+								<span class="cb-meta-sep">/</span>
+								<span class="pkg">{server.package}</span>
+							{:else}
+								<span>{server.auth}</span>
+								<span class="cb-meta-sep">/</span>
+								<span class="pkg">{server.url}</span>
+							{/if}
 							<span class="cb-meta-sep">/</span>
 							<span>{t.instancesCount(server.instance_count)}</span>
 						</div>
@@ -255,7 +376,7 @@
 							<Button variant="ghost" size="sm" {busy} onclick={() => startEdit(server)}>
 								{t.edit}
 							</Button>
-							{#if server.enabled}
+							{#if server.type === 'local' && server.enabled}
 								<Button
 									variant="ghost"
 									size="sm"
@@ -309,18 +430,25 @@
 	.editor-panel {
 		max-width: 820px;
 	}
-	.editor-body {
+	.editor-body,
+	.remote-fields {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-5);
 	}
 	.editor-top {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 		gap: var(--space-4);
 	}
 	.enabled-field {
 		align-items: flex-start;
+	}
+	.text {
+		height: auto;
+		padding-top: var(--space-2);
+		padding-bottom: var(--space-2);
+		resize: vertical;
 	}
 	.server-row {
 		justify-content: space-between;
