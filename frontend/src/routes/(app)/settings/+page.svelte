@@ -70,6 +70,10 @@
 				<dt>{t.username}</dt>
 				<dd>{data.user?.username}</dd>
 			</div>
+			<div class="cb-kv">
+				<dt>{t.role}</dt>
+				<dd>{data.user?.is_admin ? t.roleAdmin : t.roleUser}</dd>
+			</div>
 		</dl>
 	</section>
 

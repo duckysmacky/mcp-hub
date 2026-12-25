@@ -50,6 +50,24 @@
 	>
 		{i18n.t.nav.clients}
 	</a>
+	{#if data.user?.admin_capabilities.manage_users}
+		<a
+			class={className}
+			href={resolve('/(app)/users')}
+			aria-current={inSection('/users') ? 'page' : undefined}
+		>
+			{i18n.t.nav.users}
+		</a>
+	{/if}
+	{#if data.user?.admin_capabilities.manage_config}
+		<a
+			class={className}
+			href={resolve('/(app)/config')}
+			aria-current={inSection('/config') ? 'page' : undefined}
+		>
+			{i18n.t.nav.config}
+		</a>
+	{/if}
 	<a
 		class={className}
 		href={resolve('/(app)/settings')}

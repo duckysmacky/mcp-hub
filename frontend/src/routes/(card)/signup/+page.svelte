@@ -14,7 +14,9 @@
 	<title>{i18n.t.auth.signupTitle}</title>
 </svelte:head>
 
-{#if data.config.signup === 'disabled'}
+{#if data.config.needs_setup}
+	<AuthForm mode="signup" initialSetup />
+{:else if data.config.signup === 'disabled'}
 	<div class="cb-card">
 		<div class="cb-card-head">
 			<Brand />

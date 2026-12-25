@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { ApiError, api, messageOf } from '#lib/api/client.ts';
+	import Banner from '#lib/components/Banner.svelte';
 	import Brand from '#lib/components/Brand.svelte';
 	import Button from '#lib/components/Button.svelte';
 	import SecretInput from '#lib/components/SecretInput.svelte';
@@ -12,8 +13,14 @@
 	let {
 		mode,
 		needsInvite = false,
+		initialSetup = false,
 		foot
-	}: { mode: 'login' | 'signup'; needsInvite?: boolean; foot?: Snippet } = $props();
+	}: {
+		mode: 'login' | 'signup';
+		needsInvite?: boolean;
+		initialSetup?: boolean;
+		foot?: Snippet;
+	} = $props();
 
 	let username = $state('');
 	let password = $state('');
@@ -22,7 +29,13 @@
 	let busy = $state(false);
 
 	const isSignup = $derived(mode === 'signup');
-	const title = $derived(isSignup ? i18n.t.auth.createAccount : i18n.t.auth.signIn);
+	const title = $derived(
+		initialSetup
+			? i18n.t.auth.setupTitle
+			: isSignup
+				? i18n.t.auth.createAccount
+				: i18n.t.auth.signIn
+	);
 	const busyLabel = $derived(isSignup ? i18n.t.auth.creatingAccount : i18n.t.auth.signingIn);
 
 	async function submit(event: SubmitEvent) {
@@ -57,6 +70,9 @@
 		<h1 class="cb-card-title">{title}</h1>
 	</div>
 	<div class="cb-card-body">
+		{#if initialSetup}
+			<Banner tone="info" tag={i18n.t.auth.setupTag}>{i18n.t.auth.setupBody}</Banner>
+		{/if}
 		{#if needsInvite}
 			<div class="cb-field">
 				<label class="cb-label" for="invite-code">{i18n.t.auth.inviteCode}</label>

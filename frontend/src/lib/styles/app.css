@@ -59,4 +59,13 @@ dialog.cb-dialog::backdrop {
 		align-items: center;
 		min-height: var(--touch);
 	}
+	/* Allow extra admin top-level tabs to scroll cleanly inside the bottom bar without page overflow. */
+	.cb-tabbar {
+		overflow-x: auto;
+	}
+	.cb-tab {
+		flex: 1 0 auto;
+		padding: 0 var(--space-3);
+		white-space: nowrap;
+	}
 }

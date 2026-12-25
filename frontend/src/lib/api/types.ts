@@ -8,13 +8,24 @@ export type RemoteAuth = 'none' | 'oauth';
 export type LoginKind = 'oauth' | 'token' | 'none';
 export type SignupMode = 'enabled' | 'disabled' | 'invite-only';
 
+export interface AdminCapabilities {
+	allow_custom_servers: boolean;
+	manage_users: boolean;
+	manage_admins: boolean;
+	manage_config: boolean;
+	manage_catalog: boolean;
+}
+
 export interface User {
 	id: number;
 	username: string;
+	is_admin: boolean;
+	admin_capabilities: AdminCapabilities;
 }
 
 export interface AuthConfig {
 	signup: SignupMode;
+	needs_setup: boolean;
 }
 
 export interface EnvSpec {
@@ -146,4 +157,147 @@ export interface PendingAuthorization {
 
 export interface ConsentDecision {
 	redirect_url: string;
+}
+
+export interface AdminUser {
+	id: number;
+	username: string;
+	is_admin: boolean;
+	created_at: string;
+	disabled_at: string | null;
+	instance_count: number;
+}
+
+export interface ResetPasswordResult {
+	password: string;
+}
+
+export interface AdminInvite {
+	id: number;
+	note: string | null;
+	is_admin: boolean;
+	created_at: string;
+	expires_at: string;
+	used_at: string | null;
+	used_by_username: string | null;
+}
+
+export interface CreatedInvite {
+	id: number;
+	code: string;
+	is_admin: boolean;
+	days: number;
+}
+
+export interface EditableSettings {
+	server: {
+		signup: SignupMode;
+	};
+	catalog: {
+		require_lock: boolean;
+		allow_custom_servers: boolean;
+		custom_install_timeout_secs: number;
+	};
+	limits: {
+		max_processes_per_user: number;
+		max_sessions_per_instance: number;
+		max_processes_total: number;
+		max_spawns_per_user_per_minute: number;
+		max_pending_requests_per_session: number;
+		max_instances_per_user: number;
+		max_concurrent_password_hashes: number;
+		idle_timeout_secs: number;
+		initialize_timeout_secs: number;
+		request_timeout_secs: number;
+		upstream_start_timeout_secs: number;
+		max_body_bytes: number;
+		max_line_bytes: number;
+		output_tail_bytes: number;
+	};
+	http_mode: {
+		port_range: [number, number];
+	};
+	network: {
+		self_addresses: string[];
+		allow_http_urls: boolean;
+		trusted_proxies: string[];
+	};
+	rate_limits: {
+		login: number;
+		login_per_username: number;
+		signup: number;
+		password_change: number;
+		oauth_register: number;
+		oauth_authorize: number;
+		oauth_token: number;
+		oauth_revoke: number;
+	};
+	audit: {
+		retention_days: number;
+	};
+	sessions: {
+		web_session_ttl_secs: number;
+	};
+	oauth: {
+		access_token_ttl_secs: number;
+		refresh_token_ttl_secs: number;
+		auth_code_ttl_secs: number;
+	};
+	password_kdf: {
+		memory_kib: number;
+		iterations: number;
+		parallelism: number;
+	};
+}
+
+export interface ReadonlySettings {
+	admin: {
+		first_user_setup: boolean;
+		allow_custom_servers: boolean;
+		manage_users: boolean;
+		manage_admins: boolean;
+		manage_config: boolean;
+		manage_catalog: boolean;
+	};
+	paths: {
+		catalog: string;
+		packages: string;
+		scratch: string;
+		static: string;
+	};
+	runtimes: {
+		bun: string;
+		node: string;
+		uv: string;
+	};
+}
+
+export interface AdminConfig {
+	writable: boolean;
+	settings_path: string;
+	editable: EditableSettings;
+	readonly: ReadonlySettings;
+	restart_required: boolean;
+	restart_required_fields: string[];
+}
+
+export interface AdminCatalogServer {
+	id: string;
+	enabled: boolean;
+	mode: ServerMode;
+	runtime: Runtime;
+	package: string;
+	bin: string | null;
+	bin_args: string[];
+	env: EnvSpec[];
+	http: { port_env: string; path: string; headers: Record<string, string> } | null;
+	locked: boolean;
+	instance_count: number;
+}
+
+export interface AdminCatalogResponse {
+	writable: boolean;
+	catalog_path: string;
+	lock_path: string;
+	servers: AdminCatalogServer[];
 }
