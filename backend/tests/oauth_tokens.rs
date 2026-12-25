@@ -140,11 +140,19 @@ async fn tokens_are_stored_hashed_and_unlock_the_users_dek(pool: PgPool) {
         row.user_id,
     )
     .unwrap();
-    let ciphertext = sqlx::query_scalar!("SELECT ciphertext FROM instance_env")
+    let env = sqlx::query!("SELECT profile_id, ciphertext, format_version FROM instance_env")
         .fetch_one(&pool)
         .await
         .unwrap();
-    let value = crypto::decrypt_env(&dek, instance_id, "TOKEN", &ciphertext).unwrap();
+    let value = crypto::decrypt_env(
+        &dek,
+        env.format_version,
+        instance_id,
+        env.profile_id,
+        "TOKEN",
+        &env.ciphertext,
+    )
+    .unwrap();
     assert_eq!(value.as_str(), "upstream-secret");
 }
 

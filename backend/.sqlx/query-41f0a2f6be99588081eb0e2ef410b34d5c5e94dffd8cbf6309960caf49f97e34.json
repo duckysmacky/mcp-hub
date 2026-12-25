@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO instance_connections (instance_id, server_url, issuer, sealed, expires_at)\n         VALUES ($1, $2, $3, ''::bytea, $4)\n         RETURNING id",
+  "query": "SELECT id FROM instance_profiles WHERE id = $1 AND instance_id = $2",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "instance_connections",
+            "table": "instance_profiles",
             "name": "id"
           }
         }
@@ -18,14 +18,12 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Text",
-        "Text",
-        "Timestamptz"
+        "Int8"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "a773316c089739377c7d1474db1436acae91734ce9f4c0207fe73b1d10389bd7"
+  "hash": "41f0a2f6be99588081eb0e2ef410b34d5c5e94dffd8cbf6309960caf49f97e34"
 }

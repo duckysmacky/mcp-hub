@@ -30,6 +30,7 @@ async fn start(
         .start_session(StartRequest {
             user_id,
             instance_id,
+            profile_id: instance_id,
             runtime: RuntimeKind::Bun,
             server: &ResolvedServer {
                 script: "ignored.js".into(),
@@ -54,15 +55,17 @@ async fn session_lookup_requires_the_matching_user_and_instance() {
     let session = start(&supervisor, 1, 10).await.unwrap();
     let id = &session.session_id;
 
-    assert!(supervisor.session(id, 1, 10).is_some());
-    assert!(supervisor.session(id, 2, 10).is_none());
-    assert!(supervisor.session(id, 1, 11).is_none());
-    assert!(supervisor.session("unknown", 1, 10).is_none());
+    assert!(supervisor.session(id, 1, 10, 10).is_some());
+    assert!(supervisor.session(id, 2, 10, 10).is_none());
+    assert!(supervisor.session(id, 1, 11, 10).is_none());
+    assert!(supervisor.session(id, 1, 10, 11).is_none());
+    assert!(supervisor.session("unknown", 1, 10, 10).is_none());
 
-    assert!(!supervisor.end_session(id, 2, 10));
-    assert!(supervisor.session(id, 1, 10).is_some());
-    assert!(supervisor.end_session(id, 1, 10));
-    assert!(supervisor.session(id, 1, 10).is_none());
+    assert!(!supervisor.end_session(id, 2, 10, 10));
+    assert!(!supervisor.end_session(id, 1, 10, 11));
+    assert!(supervisor.session(id, 1, 10, 10).is_some());
+    assert!(supervisor.end_session(id, 1, 10, 10));
+    assert!(supervisor.session(id, 1, 10, 10).is_none());
 }
 
 #[tokio::test]
@@ -198,7 +201,7 @@ async fn dead_sessions_disappear_and_leave_a_status() {
         }))
         .await;
 
-    assert!(supervisor.session(&id, 1, 10).is_none());
+    assert!(supervisor.session(&id, 1, 10, 10).is_none());
     let mut status = supervisor.instance_status(10);
     for _ in 0..100 {
         if status.last_exit.is_some() {

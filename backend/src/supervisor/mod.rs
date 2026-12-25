@@ -9,6 +9,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::Value;
 use sqlx::{PgPool, postgres::PgListener};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -35,6 +36,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 const MAX_CRASH_BACKOFF_SECS: u64 = 60;
 /// An upstream that lived this long wasn't crash-looping.
 const STABLE_UPTIME: Duration = Duration::from_secs(60);
+const MAX_PROFILE_CLIENT_SESSIONS: usize = 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SupervisorError {
@@ -56,11 +58,12 @@ pub enum SupervisorError {
 pub struct StartRequest<'a> {
     pub user_id: i64,
     pub instance_id: i64,
+    pub profile_id: i64,
     pub runtime: RuntimeKind,
     pub server: &'a ResolvedServer,
     pub args: &'a [String],
     pub env: Vec<EnvValue>,
-    /// The instance's secret values, so that output can be redacted against them.
+    /// The profile's secret values, so that output can be redacted against them.
     pub secrets: Vec<Zeroizing<String>>,
 }
 
@@ -68,13 +71,70 @@ pub struct StartRequest<'a> {
 pub struct StartUpstream<'a> {
     pub user_id: i64,
     pub instance_id: i64,
+    pub profile_id: i64,
     pub runtime: RuntimeKind,
     pub server: &'a ResolvedServer,
     pub args: &'a [String],
     pub http: &'a HttpSettings,
     pub env: Vec<EnvValue>,
-    /// The instance's secret values, so that output can be redacted against them.
+    /// The profile's secret values, so that output can be redacted against them.
     pub secrets: Vec<Zeroizing<String>>,
+}
+
+/// One profile's upstream session state inside a multi-profile client session.
+#[derive(Clone, Debug, Default)]
+pub enum UpstreamSessionState {
+    #[default]
+    Unopened,
+    /// The upstream answered `initialize` without issuing a session id.
+    Stateless,
+    Session(String),
+}
+
+/// A client's session with a multi-profile instance. Each profile opens its own upstream
+/// session lazily on first use, by replaying the stored `initialize` request.
+pub struct ProfileClientSession {
+    pub session_id: String,
+    pub owner_user_id: i64,
+    pub instance_id: i64,
+    pub initialize_request: Value,
+    pub protocol_version: Option<String>,
+    last_activity: Mutex<Instant>,
+    profiles: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<UpstreamSessionState>>>>,
+}
+
+impl ProfileClientSession {
+    pub fn profile_lock(&self, profile_id: i64) -> Arc<tokio::sync::Mutex<UpstreamSessionState>> {
+        self.profiles
+            .lock()
+            .expect("no code panics holding this lock")
+            .entry(profile_id)
+            .or_default()
+            .clone()
+    }
+
+    pub fn open_profile_ids(&self) -> Vec<i64> {
+        self.profiles
+            .lock()
+            .expect("no code panics holding this lock")
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    pub fn touch(&self) {
+        *self
+            .last_activity
+            .lock()
+            .expect("no code panics holding this lock") = Instant::now();
+    }
+
+    pub fn last_activity(&self) -> Instant {
+        *self
+            .last_activity
+            .lock()
+            .expect("no code panics holding this lock")
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,6 +146,7 @@ pub struct InstanceStatus {
 
 #[derive(Clone, Copy)]
 struct CrashRecord {
+    instance_id: i64,
     consecutive: u32,
     retry_at: Instant,
 }
@@ -93,11 +154,15 @@ struct CrashRecord {
 #[derive(Default)]
 struct Registry {
     sessions: HashMap<String, Arc<BridgeSession>>,
+    /// Keyed by `profile_id`.
     upstreams: HashMap<i64, Arc<UpstreamProcess>>,
-    /// Remote servers in use, by instance. They have no process, so no limit counts them.
+    /// Remote servers in use, by `profile_id`. They have no process, so no limit counts them.
     remotes: HashMap<i64, Arc<RemoteUpstream>>,
+    /// Multi-profile client sessions, keyed by hub-minted session id.
+    profile_sessions: HashMap<String, Arc<ProfileClientSession>>,
     recent_spawns: HashMap<i64, VecDeque<Instant>>,
     outputs: HashMap<i64, InstanceOutput>,
+    /// Keyed by `profile_id`.
     crashes: HashMap<i64, CrashRecord>,
 }
 
@@ -118,21 +183,22 @@ impl Registry {
     }
 
     fn record_crash(&mut self, upstream: &UpstreamProcess) {
-        let instance_id = upstream.instance_id;
+        let profile_id = upstream.profile_id;
         if upstream.lived_for() >= STABLE_UPTIME {
-            self.crashes.remove(&instance_id);
+            self.crashes.remove(&profile_id);
             return;
         }
         let consecutive = self
             .crashes
-            .get(&instance_id)
+            .get(&profile_id)
             .map_or(1, |crash| crash.consecutive + 1);
         let delay = 2u64
             .saturating_pow(consecutive - 1)
             .min(MAX_CRASH_BACKOFF_SECS);
         self.crashes.insert(
-            instance_id,
+            profile_id,
             CrashRecord {
+                instance_id: upstream.instance_id,
                 consecutive,
                 retry_at: Instant::now() + Duration::from_secs(delay),
             },
@@ -164,6 +230,20 @@ impl Registry {
             .count()
     }
 
+    fn profile_session_count(&self, profile_id: i64) -> usize {
+        self.sessions
+            .values()
+            .filter(|session| session.profile_id == profile_id)
+            .count()
+    }
+
+    fn instance_upstream_count(&self, instance_id: i64) -> usize {
+        self.upstreams
+            .values()
+            .filter(|upstream| upstream.instance_id == instance_id)
+            .count()
+    }
+
     fn evict_session(&mut self, session_id: &str) {
         if let Some(session) = self.sessions.remove(session_id) {
             tracing::info!(session_id, "evicting a session at its limit");
@@ -171,11 +251,11 @@ impl Registry {
         }
     }
 
-    fn evict_oldest_instance_session(&mut self, instance_id: i64) {
+    fn evict_oldest_profile_session(&mut self, profile_id: i64) {
         let oldest = self
             .sessions
             .values()
-            .filter(|session| session.instance_id == instance_id)
+            .filter(|session| session.profile_id == profile_id)
             .min_by_key(|session| session.last_activity())
             .map(|session| session.session_id.clone());
         if let Some(session_id) = oldest {
@@ -196,23 +276,27 @@ impl Registry {
             .values()
             .filter(|upstream| upstream.owner_user_id == user_id)
             .min_by_key(|upstream| upstream.last_activity())
-            .map(|upstream| (upstream.last_activity(), upstream.instance_id));
+            .map(|upstream| (upstream.last_activity(), upstream.profile_id));
 
         match (oldest_session, oldest_upstream) {
-            (Some((session_time, _)), Some((upstream_time, instance_id)))
+            (Some((session_time, _)), Some((upstream_time, profile_id)))
                 if upstream_time < session_time =>
             {
-                self.evict_upstream(instance_id);
+                self.evict_upstream(profile_id);
             }
             (Some((_, session_id)), _) => self.evict_session(&session_id),
-            (None, Some((_, instance_id))) => self.evict_upstream(instance_id),
+            (None, Some((_, profile_id))) => self.evict_upstream(profile_id),
             (None, None) => {}
         }
     }
 
-    fn evict_upstream(&mut self, instance_id: i64) {
-        if let Some(upstream) = self.upstreams.remove(&instance_id) {
-            tracing::info!(instance_id, "evicting an upstream process at its limit");
+    fn evict_upstream(&mut self, profile_id: i64) {
+        if let Some(upstream) = self.upstreams.remove(&profile_id) {
+            tracing::info!(
+                instance_id = upstream.instance_id,
+                profile_id,
+                "evicting an upstream process at its limit"
+            );
             upstream.stop();
         }
     }
@@ -272,7 +356,12 @@ impl Supervisor {
         if self.shutting_down.is_cancelled() {
             return Err(SupervisorError::TooManyProcesses);
         }
-        let output = self.make_room(request.user_id, request.instance_id, true)?;
+        let output = self.make_room(
+            request.user_id,
+            request.instance_id,
+            request.profile_id,
+            true,
+        )?;
 
         let session_id = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
         let scratch_dir = create_scratch_dir(&self.config.settings.paths.scratch, &session_id)
@@ -291,6 +380,7 @@ impl Supervisor {
             session_id: session_id.clone(),
             owner_user_id: request.user_id,
             instance_id: request.instance_id,
+            profile_id: request.profile_id,
             command,
             scratch_dir: scratch_dir.clone(),
             limits: SessionLimits {
@@ -314,7 +404,7 @@ impl Supervisor {
         Ok(session)
     }
 
-    /// Returns the instance's running upstream, starting it if there is none. It may
+    /// Returns the profile's running upstream, starting it if there is none. It may
     /// still be starting: wait on `UpstreamProcess::wait_ready`, outside any lock.
     pub async fn ensure_upstream(
         &self,
@@ -325,12 +415,17 @@ impl Supervisor {
         if self.shutting_down.is_cancelled() {
             return Err(SupervisorError::TooManyProcesses);
         }
-        if let Some(upstream) = self.upstream(request.instance_id) {
+        if let Some(upstream) = self.upstream(request.profile_id) {
             return Ok(upstream);
         }
-        self.check_crash_backoff(request.instance_id)?;
+        self.check_crash_backoff(request.profile_id)?;
         let port = self.allocate_port()?;
-        let output = self.make_room(request.user_id, request.instance_id, false)?;
+        let output = self.make_room(
+            request.user_id,
+            request.instance_id,
+            request.profile_id,
+            false,
+        )?;
 
         let mut env = request.env;
         env.push((
@@ -353,6 +448,7 @@ impl Supervisor {
         let spawned = UpstreamProcess::spawn(UpstreamParams {
             owner_user_id: request.user_id,
             instance_id: request.instance_id,
+            profile_id: request.profile_id,
             port,
             path: request.http.path.clone(),
             command,
@@ -371,25 +467,26 @@ impl Supervisor {
 
         self.registry()
             .upstreams
-            .insert(request.instance_id, upstream.clone());
+            .insert(request.profile_id, upstream.clone());
         Ok(upstream)
     }
 
-    /// The instance's live upstream process, if it has one.
-    pub fn upstream(&self, instance_id: i64) -> Option<Arc<UpstreamProcess>> {
+    /// The profile's live upstream process, if it has one.
+    pub fn upstream(&self, profile_id: i64) -> Option<Arc<UpstreamProcess>> {
         let mut registry = self.registry();
         registry.remove_dead();
-        registry.upstreams.get(&instance_id).cloned()
+        registry.upstreams.get(&profile_id).cloned()
     }
 
-    /// What's kept about an instance's remote server, starting afresh after a stop.
-    pub fn remote(&self, user_id: i64, instance_id: i64) -> Arc<RemoteUpstream> {
+    /// What's kept about a profile's remote server, starting afresh after a stop.
+    pub fn remote(&self, user_id: i64, instance_id: i64, profile_id: i64) -> Arc<RemoteUpstream> {
         self.registry()
             .remotes
-            .entry(instance_id)
+            .entry(profile_id)
             .or_insert_with(|| {
                 Arc::new(RemoteUpstream {
                     owner_user_id: user_id,
+                    instance_id,
                     stopped: self.shutting_down.child_token(),
                     ..RemoteUpstream::default()
                 })
@@ -397,9 +494,9 @@ impl Supervisor {
             .clone()
     }
 
-    fn check_crash_backoff(&self, instance_id: i64) -> Result<(), SupervisorError> {
+    fn check_crash_backoff(&self, profile_id: i64) -> Result<(), SupervisorError> {
         let registry = self.registry();
-        let Some(crash) = registry.crashes.get(&instance_id) else {
+        let Some(crash) = registry.crashes.get(&profile_id) else {
             return Ok(());
         };
         let remaining = crash.retry_at.saturating_duration_since(Instant::now());
@@ -431,6 +528,7 @@ impl Supervisor {
         &self,
         user_id: i64,
         instance_id: i64,
+        profile_id: i64,
         is_session: bool,
     ) -> Result<InstanceOutput, SupervisorError> {
         let limits = &self.config.settings.limits;
@@ -450,8 +548,8 @@ impl Supervisor {
         spawns.push_back(Instant::now());
 
         if is_session {
-            while registry.instance_session_count(instance_id) >= limits.max_sessions_per_instance {
-                registry.evict_oldest_instance_session(instance_id);
+            while registry.profile_session_count(profile_id) >= limits.max_sessions_per_instance {
+                registry.evict_oldest_profile_session(profile_id);
             }
         }
         while registry.user_process_count(user_id) >= limits.max_processes_per_user {
@@ -463,12 +561,13 @@ impl Supervisor {
         Ok(registry.output_for(instance_id, limits.output_tail_bytes))
     }
 
-    /// Finds a live session. All three parts must match: a session id alone grants nothing.
+    /// Finds a live session. All parts must match: a session id alone grants nothing.
     pub fn session(
         &self,
         session_id: &str,
         user_id: i64,
         instance_id: i64,
+        profile_id: i64,
     ) -> Option<Arc<BridgeSession>> {
         let mut registry = self.registry();
         let session = registry.sessions.get(session_id)?;
@@ -476,13 +575,21 @@ impl Supervisor {
             registry.sessions.remove(session_id);
             return None;
         }
-        (session.owner_user_id == user_id && session.instance_id == instance_id)
+        (session.owner_user_id == user_id
+            && session.instance_id == instance_id
+            && session.profile_id == profile_id)
             .then(|| session.clone())
     }
 
-    /// Ends one session. Returns false unless it belongs to this user and instance.
-    pub fn end_session(&self, session_id: &str, user_id: i64, instance_id: i64) -> bool {
-        let Some(session) = self.session(session_id, user_id, instance_id) else {
+    /// Ends one session. Returns false unless it belongs to this user, instance and profile.
+    pub fn end_session(
+        &self,
+        session_id: &str,
+        user_id: i64,
+        instance_id: i64,
+        profile_id: i64,
+    ) -> bool {
+        let Some(session) = self.session(session_id, user_id, instance_id, profile_id) else {
             return false;
         };
         self.registry().sessions.remove(session_id);
@@ -490,8 +597,90 @@ impl Supervisor {
         true
     }
 
-    /// Kills every process of an instance and ends its open streams. Clients get 404 and
-    /// re-initialize.
+    /// Records a new multi-profile client session and returns it with its minted hub session id.
+    pub fn create_profile_session(
+        &self,
+        user_id: i64,
+        instance_id: i64,
+        initialize_request: Value,
+        protocol_version: Option<String>,
+        first_profile_id: i64,
+        first_state: UpstreamSessionState,
+    ) -> Arc<ProfileClientSession> {
+        let session_id = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            first_profile_id,
+            Arc::new(tokio::sync::Mutex::new(first_state)),
+        );
+        let session = Arc::new(ProfileClientSession {
+            session_id: session_id.clone(),
+            owner_user_id: user_id,
+            instance_id,
+            initialize_request,
+            protocol_version,
+            last_activity: Mutex::new(Instant::now()),
+            profiles: Mutex::new(profiles),
+        });
+        let mut registry = self.registry();
+        let count = registry
+            .profile_sessions
+            .values()
+            .filter(|existing| existing.instance_id == instance_id)
+            .count();
+        if count >= MAX_PROFILE_CLIENT_SESSIONS
+            && let Some(oldest) = registry
+                .profile_sessions
+                .values()
+                .filter(|existing| existing.instance_id == instance_id)
+                .min_by_key(|existing| existing.last_activity())
+                .map(|existing| existing.session_id.clone())
+        {
+            registry.profile_sessions.remove(&oldest);
+        }
+        registry
+            .profile_sessions
+            .insert(session_id, session.clone());
+        session
+    }
+
+    /// Finds a multi-profile client session owned by `user_id` for `instance_id`.
+    pub fn profile_session(
+        &self,
+        session_id: &str,
+        user_id: i64,
+        instance_id: i64,
+    ) -> Option<Arc<ProfileClientSession>> {
+        let registry = self.registry();
+        let session = registry.profile_sessions.get(session_id)?;
+        if session.owner_user_id != user_id || session.instance_id != instance_id {
+            return None;
+        }
+        session.touch();
+        Some(session.clone())
+    }
+
+    /// Removes a multi-profile client session if it belongs to `user_id` and `instance_id`.
+    pub fn end_profile_session(
+        &self,
+        session_id: &str,
+        user_id: i64,
+        instance_id: i64,
+    ) -> Option<Arc<ProfileClientSession>> {
+        let mut registry = self.registry();
+        let matches = registry
+            .profile_sessions
+            .get(session_id)
+            .is_some_and(|session| {
+                session.owner_user_id == user_id && session.instance_id == instance_id
+            });
+        matches
+            .then(|| registry.profile_sessions.remove(session_id))
+            .flatten()
+    }
+
+    /// Kills every process of an instance and ends its open streams and client sessions.
+    /// Clients get 404 and re-initialize.
     pub fn stop_instance(&self, instance_id: i64) {
         let mut registry = self.registry();
         registry.sessions.retain(|_, session| {
@@ -500,14 +689,25 @@ impl Supervisor {
             }
             session.instance_id != instance_id
         });
-        if let Some(upstream) = registry.upstreams.remove(&instance_id) {
-            upstream.stop();
-        }
-        if let Some(remote) = registry.remotes.remove(&instance_id) {
-            remote.stopped.cancel();
-        }
+        registry.upstreams.retain(|_, upstream| {
+            if upstream.instance_id == instance_id {
+                upstream.stop();
+            }
+            upstream.instance_id != instance_id
+        });
+        registry.remotes.retain(|_, remote| {
+            if remote.instance_id == instance_id {
+                remote.stopped.cancel();
+            }
+            remote.instance_id != instance_id
+        });
+        registry
+            .profile_sessions
+            .retain(|_, session| session.instance_id != instance_id);
         // The operator or user acted, so the next start gets a clean slate.
-        registry.crashes.remove(&instance_id);
+        registry
+            .crashes
+            .retain(|_, crash| crash.instance_id != instance_id);
     }
 
     /// Kills every process of a user.
@@ -526,10 +726,19 @@ impl Supervisor {
                 .map(|upstream| upstream.instance_id);
             let remotes = registry
                 .remotes
-                .iter()
-                .filter(|(_, remote)| remote.owner_user_id == user_id)
-                .map(|(instance_id, _)| *instance_id);
-            sessions.chain(upstreams).chain(remotes).collect()
+                .values()
+                .filter(|remote| remote.owner_user_id == user_id)
+                .map(|remote| remote.instance_id);
+            let profile_sessions = registry
+                .profile_sessions
+                .values()
+                .filter(|session| session.owner_user_id == user_id)
+                .map(|session| session.instance_id);
+            sessions
+                .chain(upstreams)
+                .chain(remotes)
+                .chain(profile_sessions)
+                .collect()
         };
         for instance_id in instance_ids {
             self.stop_instance(instance_id);
@@ -607,7 +816,7 @@ impl Supervisor {
         let mut registry = self.registry();
         registry.remove_dead();
         let live_processes = registry.instance_session_count(instance_id)
-            + usize::from(registry.upstreams.contains_key(&instance_id));
+            + registry.instance_upstream_count(instance_id);
         let output = registry.outputs.get(&instance_id);
         InstanceStatus {
             live_processes,
@@ -636,12 +845,16 @@ impl Supervisor {
             if idle {
                 tracing::info!(
                     instance_id = upstream.instance_id,
+                    profile_id = upstream.profile_id,
                     "reaping an idle upstream"
                 );
                 upstream.stop();
             }
             !idle
         });
+        registry
+            .profile_sessions
+            .retain(|_, session| session.last_activity().elapsed() < idle_timeout);
     }
 
     /// Runs the reaper until shutdown.
@@ -671,6 +884,7 @@ impl Supervisor {
             for (_, upstream) in registry.upstreams.drain() {
                 upstream.stop();
             }
+            registry.profile_sessions.clear();
         }
         tokio::time::sleep(SHUTDOWN_GRACE).await;
     }

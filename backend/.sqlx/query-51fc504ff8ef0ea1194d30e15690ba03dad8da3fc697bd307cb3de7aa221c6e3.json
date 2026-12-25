@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, server_url, issuer, sealed, expires_at, connected_at\n         FROM instance_connections WHERE instance_id = $1",
+  "query": "SELECT id, server_url, issuer, sealed, expires_at, connected_at, reconnect_required\n         FROM instance_connections WHERE profile_id = $1",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "connected_at"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "reconnect_required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "instance_connections",
+            "name": "reconnect_required"
+          }
+        }
       }
     ],
     "parameters": {
@@ -81,8 +92,9 @@
       false,
       false,
       true,
+      false,
       false
     ]
   },
-  "hash": "9cfd01ed5178aeb0ebd81ffff83aed3706b101a9e23dc7f493b89785ad478cfc"
+  "hash": "51fc504ff8ef0ea1194d30e15690ba03dad8da3fc697bd307cb3de7aa221c6e3"
 }

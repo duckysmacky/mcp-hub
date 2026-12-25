@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM instance_connections WHERE instance_id = $1",
+  "query": "UPDATE instances SET updated_at = now() WHERE id = $1",
   "describe": {
     "columns": [],
     "parameters": {
@@ -10,5 +10,5 @@
     },
     "nullable": []
   },
-  "hash": "980097a424eca7c62962d763eb402e96604e173e04120e6098242201925bad19"
+  "hash": "f071c8238f2eee3981b13f5d0289f0f6e4fc7cee180db690a47e4ec3b4512498"
 }

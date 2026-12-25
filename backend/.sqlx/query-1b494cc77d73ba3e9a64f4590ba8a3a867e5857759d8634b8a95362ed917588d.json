@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT env_var, updated_at FROM instance_env WHERE instance_id = $1 ORDER BY env_var",
+  "query": "SELECT env_var, updated_at FROM instance_env WHERE profile_id = $1 ORDER BY env_var",
   "describe": {
     "columns": [
       {
@@ -36,5 +36,5 @@
       false
     ]
   },
-  "hash": "b71a32d56bacc8aaf402768dd64a624352e33b51cbfbc49ef0205622b3799fbd"
+  "hash": "1b494cc77d73ba3e9a64f4590ba8a3a867e5857759d8634b8a95362ed917588d"
 }

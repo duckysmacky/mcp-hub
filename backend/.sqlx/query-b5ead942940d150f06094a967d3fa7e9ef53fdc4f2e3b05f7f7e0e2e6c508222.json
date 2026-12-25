@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1\n               FROM instance_connections c\n               JOIN instance_profiles p ON p.id = c.profile_id\n               WHERE p.instance_id = $1\n                 AND (c.reconnect_required OR c.server_url <> $2)\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b5ead942940d150f06094a967d3fa7e9ef53fdc4f2e3b05f7f7e0e2e6c508222"
+}

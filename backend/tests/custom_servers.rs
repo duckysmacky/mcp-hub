@@ -141,7 +141,7 @@ async fn a_custom_server_runs_with_its_args_and_declared_env(pool: PgPool) {
         .json()
         .await
         .unwrap();
-    let values: Vec<&Value> = described["env"]
+    let values: Vec<&Value> = described["profiles"][0]["env"]
         .as_array()
         .unwrap()
         .iter()

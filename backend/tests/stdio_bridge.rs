@@ -41,6 +41,7 @@ async fn start(limits: SessionLimits, env: Vec<EnvValue>) -> Harness {
         session_id: "session".to_owned(),
         owner_user_id: 1,
         instance_id: 1,
+        profile_id: 1,
         command,
         scratch_dir: scratch.clone(),
         limits,

@@ -7,9 +7,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -25,7 +25,9 @@ use crate::{
         ServerTemplate, ServerType, install,
     },
     crypto, db,
-    db::instances::{Instance, is_valid_slug},
+    db::instances::{
+        DeleteProfileResult, Instance, Profile, is_valid_slug, normalize_profile_label,
+    },
     error::ApiError,
     net_guard,
 };
@@ -48,6 +50,11 @@ pub fn routes() -> Router<AppState> {
             get(get_instance)
                 .patch(update_instance)
                 .delete(delete_instance),
+        )
+        .route("/instances/{id}/profiles", post(create_profile))
+        .route(
+            "/instances/{id}/profiles/{profile}",
+            patch(rename_profile).delete(delete_profile),
         )
         .route(
             "/instances/{id}/env/{var}",
@@ -157,6 +164,16 @@ struct ConnectionStatus {
 }
 
 #[derive(Serialize)]
+struct ProfileResponse {
+    id: i64,
+    label: String,
+    env: Vec<EnvStatus>,
+    missing_required: Vec<String>,
+    /// Only for a remote server with an OAuth login. Never holds a token.
+    connection: Option<ConnectionStatus>,
+}
+
+#[derive(Serialize)]
 pub struct InstanceResponse {
     id: i64,
     slug: String,
@@ -164,15 +181,13 @@ pub struct InstanceResponse {
     /// Fixed by the catalog or the custom definition. All `null` once the server has left it.
     #[serde(flatten)]
     source: Source,
-    /// Only for a remote server with an OAuth login. Never holds a token.
-    connection: Option<ConnectionStatus>,
     enabled: bool,
     needs_attention: Option<String>,
     url: String,
-    env: Vec<EnvStatus>,
-    missing_required: Vec<String>,
+    profiles: Vec<ProfileResponse>,
+    fallback_profile_id: Option<i64>,
     disabled_tools: Vec<String>,
-    /// The owner's own definition. It holds no values: those are in `env`.
+    /// The owner's own definition. It holds no values: those are in each profile's `env`.
     custom: Option<CustomServer>,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
@@ -180,15 +195,16 @@ pub struct InstanceResponse {
     updated_at: OffsetDateTime,
 }
 
-/// Decrypts the instance's non-secret values. Secrets are left out here, before anything
+/// Decrypts one profile's non-secret values. Secrets are left out here, before anything
 /// could put them in a response.
 async fn readable_values(
     state: &AppState,
     session: &CurrentSession,
     instance_id: i64,
+    profile_id: i64,
     template: &ServerTemplate,
 ) -> Result<HashMap<String, Zeroizing<String>>, ApiError> {
-    let readable: Vec<_> = db::instances::env_ciphertexts(&state.pool, instance_id)
+    let readable: Vec<_> = db::instances::env_ciphertexts(&state.pool, profile_id)
         .await?
         .into_iter()
         .filter(|row| {
@@ -204,16 +220,23 @@ async fn readable_values(
     readable
         .into_iter()
         .map(|row| {
-            let value = crypto::decrypt_env(&dek, instance_id, &row.env_var, &row.ciphertext)?;
+            let value = crypto::decrypt_env(
+                &dek,
+                row.format_version,
+                instance_id,
+                profile_id,
+                &row.env_var,
+                &row.ciphertext,
+            )?;
             Ok((row.env_var, value))
         })
         .collect()
 }
 
-/// The state of an instance's OAuth connection, or `None` if its server uses none.
+/// The state of a profile's OAuth connection, or `None` if its server uses none.
 async fn connection_status(
     state: &AppState,
-    instance: &Instance,
+    profile_id: i64,
     template: &ServerTemplate,
 ) -> Result<Option<ConnectionStatus>, ApiError> {
     let Some(server) = template
@@ -222,14 +245,12 @@ async fn connection_status(
     else {
         return Ok(None);
     };
-    let connection = db::connections::get(&state.pool, instance.id).await?;
+    let connection = db::connections::get(&state.pool, profile_id).await?;
     let connection_state = match &connection {
         None => "not_connected",
         // Tokens are only for the address they were issued for.
         Some(connection) if connection.server_url != server.url.as_str() => RECONNECT_REQUIRED,
-        Some(_) if instance.needs_attention.as_deref() == Some(RECONNECT_REQUIRED) => {
-            RECONNECT_REQUIRED
-        }
+        Some(connection) if connection.reconnect_required => RECONNECT_REQUIRED,
         Some(_) => "connected",
     };
     let (issuer, connected_at) = connection
@@ -242,25 +263,24 @@ async fn connection_status(
     }))
 }
 
-async fn describe(
+async fn describe_profile(
     state: &AppState,
     session: &CurrentSession,
-    instance: Instance,
-) -> Result<InstanceResponse, ApiError> {
-    let template = state.template_for(&instance);
-    let template = template.as_deref();
+    instance_id: i64,
+    profile: Profile,
+    template: Option<&ServerTemplate>,
+) -> Result<ProfileResponse, ApiError> {
     let mut readable = match template {
-        Some(template) => readable_values(state, session, instance.id, template).await?,
+        Some(template) => {
+            readable_values(state, session, instance_id, profile.id, template).await?
+        }
         None => HashMap::new(),
     };
     let connection = match template {
-        Some(template) => connection_status(state, &instance, template).await?,
+        Some(template) => connection_status(state, profile.id, template).await?,
         None => None,
     };
-    let needs_reconnect = connection
-        .as_ref()
-        .is_some_and(|connection| connection.state == RECONNECT_REQUIRED);
-    let env: Vec<EnvStatus> = db::instances::list_env(&state.pool, instance.id)
+    let env: Vec<EnvStatus> = db::instances::list_env(&state.pool, profile.id)
         .await?
         .into_iter()
         .map(|entry| EnvStatus {
@@ -279,24 +299,76 @@ async fn describe(
             .map(str::to_owned)
             .collect()
     });
+    Ok(ProfileResponse {
+        id: profile.id,
+        label: profile.label,
+        env,
+        missing_required,
+        connection,
+    })
+}
+
+async fn describe(
+    state: &AppState,
+    session: &CurrentSession,
+    instance: Instance,
+) -> Result<InstanceResponse, ApiError> {
+    let template = state.template_for(&instance);
+    let template = template.as_deref();
+    let raw_profiles = db::instances::list_profiles(&state.pool, instance.id).await?;
+    let mut profiles = Vec::with_capacity(raw_profiles.len());
+    for profile in raw_profiles {
+        profiles.push(describe_profile(state, session, instance.id, profile, template).await?);
+    }
+    let needs_reconnect = profiles.iter().any(|profile| {
+        profile
+            .connection
+            .as_ref()
+            .is_some_and(|connection| connection.state == RECONNECT_REQUIRED)
+    });
     Ok(InstanceResponse {
         id: instance.id,
         url: format!("{}/mcp/{}", state.config.public_url.as_str(), instance.slug),
         slug: instance.slug,
         server_id: instance.server_id,
         source: template.map(Source::from).unwrap_or_default(),
-        connection,
         enabled: instance.enabled,
         needs_attention: instance
             .needs_attention
             .or_else(|| needs_reconnect.then(|| RECONNECT_REQUIRED.to_owned())),
-        env,
-        missing_required,
+        profiles,
+        fallback_profile_id: instance.fallback_profile_id,
         disabled_tools: instance.disabled_tools.0,
         custom: instance.custom.map(|custom| custom.0),
         created_at: instance.created_at,
         updated_at: instance.updated_at,
     })
+}
+
+#[derive(Deserialize)]
+pub(super) struct ProfileQuery {
+    pub profile: Option<i64>,
+}
+
+/// Resolves `?profile=<id>` on an already-owned instance, defaulting to its first profile.
+pub(super) async fn resolve_profile(
+    state: &AppState,
+    session: &CurrentSession,
+    instance_id: i64,
+    profile_id: Option<i64>,
+) -> Result<Profile, ApiError> {
+    match profile_id {
+        Some(profile_id) => {
+            db::instances::get_profile(&state.pool, session.user_id, instance_id, profile_id)
+                .await?
+                .ok_or(ApiError::NotFound)
+        }
+        None => db::instances::list_profiles(&state.pool, instance_id)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(ApiError::NotFound),
+    }
 }
 
 pub(super) async fn owned_instance(
@@ -479,6 +551,14 @@ async fn get_instance(
     Ok(Json(describe(&state, &session, instance).await?))
 }
 
+fn deserialize_optional_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateInstance {
@@ -486,6 +566,8 @@ struct UpdateInstance {
     disabled_tools: Option<Vec<String>>,
     /// Only on a custom instance.
     custom: Option<CustomServer>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    fallback_profile_id: Option<Option<i64>>,
 }
 
 async fn update_instance(
@@ -508,6 +590,14 @@ async fn update_instance(
             ));
         }
     }
+    if let Some(Some(profile_id)) = request.fallback_profile_id {
+        owned_instance(&state, &session, id).await?;
+        let exists =
+            db::instances::get_profile(&state.pool, session.user_id, id, profile_id).await?;
+        if exists.is_none() {
+            return Err(ApiError::BadRequest("unknown profile".to_owned()));
+        }
+    }
     if let Some(custom) = &request.custom {
         update_custom(&state, &session, id, custom).await?;
     }
@@ -517,15 +607,99 @@ async fn update_instance(
         id,
         request.slug.as_deref(),
         request.disabled_tools.as_deref(),
+        request.fallback_profile_id,
     )
     .await?
     .ok_or(ApiError::NotFound)?;
-    // Running processes were started under the old slug. The tool filter needs no restart:
-    // it's applied to every request.
-    if request.slug.is_some() {
+    // Running processes were started under the old slug or fallback schema. The tool filter
+    // needs no restart: it's applied to every request.
+    if request.slug.is_some() || request.fallback_profile_id.is_some() {
         state.supervisor.stop_instance(id);
     }
     Ok(Json(describe(&state, &session, instance).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileLabelRequest {
+    label: String,
+}
+
+async fn create_profile(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    Path(id): Path<i64>,
+    Json(request): Json<ProfileLabelRequest>,
+) -> Result<(StatusCode, Json<ProfileResponse>), ApiError> {
+    let label =
+        normalize_profile_label(&request.label).map_err(|msg| ApiError::BadRequest(msg.into()))?;
+    let instance = owned_instance(&state, &session, id).await?;
+    let template = state.template_for(&instance);
+    let profile = db::instances::create_profile(&state.pool, session.user_id, id, &label).await?;
+    state.supervisor.stop_instance(id);
+    audit::record(
+        &state.pool,
+        Some(session.user_id),
+        Some(id),
+        "profile_created",
+        Some(json!({ "profile_id": profile.id, "label": profile.label })),
+    )
+    .await;
+    let described = describe_profile(&state, &session, id, profile, template.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(described)))
+}
+
+async fn rename_profile(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    Path((id, profile_id)): Path<(i64, i64)>,
+    Json(request): Json<ProfileLabelRequest>,
+) -> Result<Json<ProfileResponse>, ApiError> {
+    let label =
+        normalize_profile_label(&request.label).map_err(|msg| ApiError::BadRequest(msg.into()))?;
+    let instance = owned_instance(&state, &session, id).await?;
+    let template = state.template_for(&instance);
+    let profile =
+        db::instances::rename_profile(&state.pool, session.user_id, id, profile_id, &label)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+    state.supervisor.stop_instance(id);
+    audit::record(
+        &state.pool,
+        Some(session.user_id),
+        Some(id),
+        "profile_renamed",
+        Some(json!({ "profile_id": profile.id, "label": profile.label })),
+    )
+    .await;
+    let described = describe_profile(&state, &session, id, profile, template.as_deref()).await?;
+    Ok(Json(described))
+}
+
+async fn delete_profile(
+    State(state): State<AppState>,
+    session: CurrentSession,
+    Path((id, profile_id)): Path<(i64, i64)>,
+) -> Result<StatusCode, ApiError> {
+    match db::instances::delete_profile(&state.pool, session.user_id, id, profile_id).await? {
+        DeleteProfileResult::Deleted => {}
+        DeleteProfileResult::NotFound => return Err(ApiError::NotFound),
+        DeleteProfileResult::LastProfile => {
+            return Err(ApiError::Conflict(
+                "you can't remove the last profile".to_owned(),
+            ));
+        }
+    }
+    state.supervisor.stop_instance(id);
+    audit::record(
+        &state.pool,
+        Some(session.user_id),
+        Some(id),
+        "profile_deleted",
+        Some(json!({ "profile_id": profile_id })),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Replaces a definition. Running processes read the files being replaced, so they stop first,
@@ -599,10 +773,12 @@ async fn set_env_value(
     State(state): State<AppState>,
     session: CurrentSession,
     Path((id, var)): Path<(i64, String)>,
+    Query(query): Query<ProfileQuery>,
     Json(request): Json<SetEnvValue>,
 ) -> Result<StatusCode, ApiError> {
     let instance = owned_instance(&state, &session, id).await?;
     let template = template_of(&state, &instance)?;
+    let profile = resolve_profile(&state, &session, id, query.profile).await?;
     let spec = template.env_spec(&var).ok_or_else(|| {
         ApiError::BadRequest("this server doesn't allow that variable".to_owned())
     })?;
@@ -615,7 +791,7 @@ async fn set_env_value(
     }
     spec.validate_value(&request.value)
         .map_err(ApiError::BadRequest)?;
-    let existing = db::instances::list_env(&state.pool, id).await?;
+    let existing = db::instances::list_env(&state.pool, profile.id).await?;
     if let Some(conflict) = existing
         .iter()
         .find(|entry| spec.conflicts.contains(&entry.env_var))
@@ -630,14 +806,14 @@ async fn set_env_value(
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
 
     let dek = session.dek()?;
-    let ciphertext = crypto::encrypt_env(&dek, id, &var, &request.value)?;
-    db::instances::set_env(&state.pool, id, &var, &ciphertext).await?;
+    let ciphertext = crypto::encrypt_env(&dek, profile.id, &var, &request.value)?;
+    db::instances::set_env(&state.pool, profile.id, &var, &ciphertext).await?;
     audit::record(
         &state.pool,
         Some(session.user_id),
         Some(id),
         "env_set",
-        Some(json!({ "var": var })),
+        Some(json!({ "var": var, "profile_id": profile.id })),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
@@ -647,9 +823,11 @@ async fn delete_env_value(
     State(state): State<AppState>,
     session: CurrentSession,
     Path((id, var)): Path<(i64, String)>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<StatusCode, ApiError> {
     owned_instance(&state, &session, id).await?;
-    if !db::instances::delete_env(&state.pool, id, &var).await? {
+    let profile = resolve_profile(&state, &session, id, query.profile).await?;
+    if !db::instances::delete_env(&state.pool, profile.id, &var).await? {
         return Err(ApiError::NotFound);
     }
     audit::record(
@@ -657,7 +835,7 @@ async fn delete_env_value(
         Some(session.user_id),
         Some(id),
         "env_removed",
-        Some(json!({ "var": var })),
+        Some(json!({ "var": var, "profile_id": profile.id })),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
@@ -670,24 +848,48 @@ async fn start_instance(
 ) -> Result<StatusCode, ApiError> {
     let instance = owned_instance(&state, &session, id).await?;
     let template = template_of(&state, &instance)?;
-    let existing = db::instances::list_env(&state.pool, id).await?;
-    let set_vars = existing
-        .iter()
-        .map(|entry| entry.env_var.as_str())
-        .collect();
-    let missing = template.missing_required(&set_vars);
-    if !missing.is_empty() {
-        return Err(ApiError::Conflict(format!(
-            "set these values first: {}",
-            missing.join(", ")
-        )));
-    }
     let uses_oauth = template
         .remote()
         .is_some_and(|server| server.auth == RemoteAuth::Oauth);
-    if uses_oauth && db::connections::get(&state.pool, id).await?.is_none() {
+    let profiles = db::instances::list_profiles(&state.pool, id).await?;
+    let mut first_missing_env: Option<Vec<String>> = None;
+    let mut any_env_complete = false;
+    let mut any_complete = false;
+
+    for profile in &profiles {
+        let existing = db::instances::list_env(&state.pool, profile.id).await?;
+        let set_vars = existing
+            .iter()
+            .map(|entry| entry.env_var.as_str())
+            .collect();
+        let missing = template.missing_required(&set_vars);
+        if !missing.is_empty() {
+            if first_missing_env.is_none() {
+                first_missing_env = Some(missing.into_iter().map(str::to_owned).collect());
+            }
+            continue;
+        }
+        any_env_complete = true;
+        let connected = !uses_oauth
+            || db::connections::get(&state.pool, profile.id)
+                .await?
+                .is_some();
+        if connected {
+            any_complete = true;
+            break;
+        }
+    }
+
+    if !any_complete {
+        if !any_env_complete && let Some(missing) = first_missing_env {
+            return Err(ApiError::Conflict(format!(
+                "set these values first: {}",
+                missing.join(", ")
+            )));
+        }
         return Err(ApiError::Conflict("connect this server first".to_owned()));
     }
+
     db::instances::set_enabled(&state.pool, session.user_id, id, true).await?;
     db::instances::clear_secrets_reset(&state.pool, id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -735,10 +937,22 @@ async fn instance_status(
     let status = state.supervisor.instance_status(id);
     let template = state.template_for(&instance);
     let template = template.as_deref();
+    let needs_reconnect = match template
+        .and_then(|server| server.remote())
+        .filter(|server| server.auth == RemoteAuth::Oauth)
+    {
+        Some(server) => {
+            db::connections::any_needs_reconnect(&state.pool, instance.id, server.url.as_str())
+                .await?
+        }
+        None => false,
+    };
     Ok(Json(StatusResponse {
         enabled: instance.enabled,
         source: template.map(Source::from).unwrap_or_default(),
-        needs_attention: instance.needs_attention,
+        needs_attention: instance
+            .needs_attention
+            .or_else(|| needs_reconnect.then(|| RECONNECT_REQUIRED.to_owned())),
         live_processes: status.live_processes,
         last_exit: status.last_exit,
         output_tail: status.output_tail,

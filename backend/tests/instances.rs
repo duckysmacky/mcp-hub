@@ -330,10 +330,10 @@ async fn env_values_are_write_only_and_encrypted(pool: PgPool) {
         .unwrap();
     assert!(!body.contains(secret));
     let instance: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(instance["env"][0]["var"], "TOKEN");
-    assert_eq!(instance["env"][0]["is_set"], true);
-    assert_eq!(instance["env"][0]["in_catalog"], true);
-    assert!(instance["env"][0].get("value").is_none());
+    assert_eq!(instance["profiles"][0]["env"][0]["var"], "TOKEN");
+    assert_eq!(instance["profiles"][0]["env"][0]["is_set"], true);
+    assert_eq!(instance["profiles"][0]["env"][0]["in_catalog"], true);
+    assert!(instance["profiles"][0]["env"][0].get("value").is_none());
 
     let row = sqlx::query!("SELECT ciphertext FROM instance_env")
         .fetch_one(&pool)
@@ -485,7 +485,8 @@ async fn removed_catalog_server_flags_and_disables_instances(pool: PgPool) {
 async fn vars_removed_from_the_catalog_are_marked(pool: PgPool) {
     let Setup { app, alice, .. } = setup(pool.clone()).await;
     let id = create(&app, &alice, "demo").await;
-    db::instances::set_env(&pool, id, "OLD_VAR", b"ciphertext")
+    let profile_id = db::instances::list_profiles(&pool, id).await.unwrap()[0].id;
+    db::instances::set_env(&pool, profile_id, "OLD_VAR", b"ciphertext")
         .await
         .unwrap();
 
@@ -495,8 +496,8 @@ async fn vars_removed_from_the_catalog_are_marked(pool: PgPool) {
         .json()
         .await
         .unwrap();
-    assert_eq!(instance["env"][0]["var"], "OLD_VAR");
-    assert_eq!(instance["env"][0]["in_catalog"], false);
+    assert_eq!(instance["profiles"][0]["env"][0]["var"], "OLD_VAR");
+    assert_eq!(instance["profiles"][0]["env"][0]["in_catalog"], false);
 }
 
 async fn typed_instance(app: &TestApp, cookie: &str) -> i64 {
@@ -623,7 +624,10 @@ async fn required_values_must_be_set_before_starting(pool: PgPool) {
         .json()
         .await
         .unwrap();
-    assert_eq!(instance["missing_required"], json!(["PASSWORD"]));
+    assert_eq!(
+        instance["profiles"][0]["missing_required"],
+        json!(["PASSWORD"])
+    );
     let refused = app.post(&start, Some(&alice), json!({})).await;
     assert_eq!(refused.status(), StatusCode::CONFLICT);
 
@@ -653,7 +657,7 @@ async fn only_non_secret_values_can_be_read_back(pool: PgPool) {
 
     let instance: Value = serde_json::from_str(&response).unwrap();
     let entry = |var: &str| {
-        instance["env"]
+        instance["profiles"][0]["env"]
             .as_array()
             .unwrap()
             .iter()

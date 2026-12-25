@@ -20,7 +20,11 @@ const KEY_BYTES: usize = 32;
 const SALT_BYTES: usize = 16;
 const NONCE_BYTES: usize = 24;
 const WRAP_AAD_PREFIX: &[u8] = b"mcp-hub/wrap/v1";
-const ENV_AAD_PREFIX: &[u8] = b"mcp-hub/env/v1";
+const ENV_AAD_V1_PREFIX: &[u8] = b"mcp-hub/env/v1";
+const ENV_AAD_V2_PREFIX: &[u8] = b"mcp-hub/env/v2";
+
+pub const ENV_FORMAT_V1: i16 = 1;
+pub const ENV_FORMAT_V2: i16 = 2;
 
 pub const ACCESS_TOKEN_PREFIX: &str = "mcphub_at_";
 pub const REFRESH_TOKEN_PREFIX: &str = "mcphub_rt_";
@@ -213,20 +217,45 @@ pub fn unwrap_dek(
 
 pub fn encrypt_env(
     dek: &Dek,
+    profile_id: i64,
+    env_var: &str,
+    value: &str,
+) -> Result<Vec<u8>, CryptoError> {
+    seal(
+        &dek.0,
+        value.as_bytes(),
+        &env_aad(ENV_AAD_V2_PREFIX, profile_id, env_var),
+    )
+}
+
+/// Legacy v1 format bound to `instance_id`; kept only for verifying migration compatibility.
+pub fn encrypt_env_v1(
+    dek: &Dek,
     instance_id: i64,
     env_var: &str,
     value: &str,
 ) -> Result<Vec<u8>, CryptoError> {
-    seal(&dek.0, value.as_bytes(), &env_aad(instance_id, env_var))
+    seal(
+        &dek.0,
+        value.as_bytes(),
+        &env_aad(ENV_AAD_V1_PREFIX, instance_id, env_var),
+    )
 }
 
 pub fn decrypt_env(
     dek: &Dek,
+    format_version: i16,
     instance_id: i64,
+    profile_id: i64,
     env_var: &str,
     ciphertext: &[u8],
 ) -> Result<Zeroizing<String>, CryptoError> {
-    let plaintext = open(&dek.0, ciphertext, &env_aad(instance_id, env_var))?;
+    let aad = match format_version {
+        ENV_FORMAT_V1 => env_aad(ENV_AAD_V1_PREFIX, instance_id, env_var),
+        ENV_FORMAT_V2 => env_aad(ENV_AAD_V2_PREFIX, profile_id, env_var),
+        _ => return Err(CryptoError::Decrypt),
+    };
+    let plaintext = open(&dek.0, ciphertext, &aad)?;
     let text = std::str::from_utf8(&plaintext).map_err(|_| CryptoError::Decrypt)?;
     Ok(Zeroizing::new(text.to_owned()))
 }
@@ -270,10 +299,10 @@ fn wrap_aad(kind: WrapKind, row_id: i64, user_id: i64) -> Vec<u8> {
     aad
 }
 
-fn env_aad(instance_id: i64, env_var: &str) -> Vec<u8> {
-    let mut aad = ENV_AAD_PREFIX.to_vec();
+fn env_aad(prefix: &[u8], owner_id: i64, env_var: &str) -> Vec<u8> {
+    let mut aad = prefix.to_vec();
     aad.push(0);
-    aad.extend_from_slice(&instance_id.to_be_bytes());
+    aad.extend_from_slice(&owner_id.to_be_bytes());
     aad.extend_from_slice(env_var.as_bytes());
     aad
 }
@@ -366,7 +395,9 @@ mod tests {
     fn assert_same_dek(first: &Dek, second: &Dek) {
         let sealed = encrypt_env(first, 1, "VAR", "value").unwrap();
         assert_eq!(
-            decrypt_env(second, 1, "VAR", &sealed).unwrap().as_str(),
+            decrypt_env(second, ENV_FORMAT_V2, 99, 1, "VAR", &sealed)
+                .unwrap()
+                .as_str(),
             "value"
         );
     }
@@ -409,26 +440,40 @@ mod tests {
     #[test]
     fn env_round_trips_and_cannot_move_between_rows_or_users() {
         let dek = Dek::generate();
-        let sealed = encrypt_env(&dek, 1, "TOKEN", "s3cret").unwrap();
+        let sealed = encrypt_env(&dek, 10, "TOKEN", "s3cret").unwrap();
 
         assert_eq!(
-            decrypt_env(&dek, 1, "TOKEN", &sealed).unwrap().as_str(),
+            decrypt_env(&dek, ENV_FORMAT_V2, 1, 10, "TOKEN", &sealed)
+                .unwrap()
+                .as_str(),
             "s3cret"
         );
-        assert!(decrypt_env(&dek, 2, "TOKEN", &sealed).is_err());
-        assert!(decrypt_env(&dek, 1, "OTHER", &sealed).is_err());
-        assert!(decrypt_env(&Dek::generate(), 1, "TOKEN", &sealed).is_err());
+        assert!(decrypt_env(&dek, ENV_FORMAT_V2, 1, 11, "TOKEN", &sealed).is_err());
+        assert!(decrypt_env(&dek, ENV_FORMAT_V2, 1, 10, "OTHER", &sealed).is_err());
+        assert!(decrypt_env(&dek, ENV_FORMAT_V1, 10, 10, "TOKEN", &sealed).is_err());
+        assert!(decrypt_env(&dek, 3, 1, 10, "TOKEN", &sealed).is_err());
+        assert!(decrypt_env(&Dek::generate(), ENV_FORMAT_V2, 1, 10, "TOKEN", &sealed).is_err());
+
+        let legacy = encrypt_env_v1(&dek, 1, "TOKEN", "old").unwrap();
+        assert_eq!(
+            decrypt_env(&dek, ENV_FORMAT_V1, 1, 10, "TOKEN", &legacy)
+                .unwrap()
+                .as_str(),
+            "old"
+        );
+        assert!(decrypt_env(&dek, ENV_FORMAT_V1, 2, 10, "TOKEN", &legacy).is_err());
+        assert!(decrypt_env(&dek, ENV_FORMAT_V2, 1, 1, "TOKEN", &legacy).is_err());
     }
 
     #[test]
     fn tampered_or_truncated_ciphertext_fails() {
         let dek = Dek::generate();
         let mut sealed = encrypt_env(&dek, 1, "TOKEN", "s3cret").unwrap();
-        assert!(decrypt_env(&dek, 1, "TOKEN", &sealed[..10]).is_err());
-        assert!(decrypt_env(&dek, 1, "TOKEN", &[]).is_err());
+        assert!(decrypt_env(&dek, ENV_FORMAT_V2, 1, 1, "TOKEN", &sealed[..10]).is_err());
+        assert!(decrypt_env(&dek, ENV_FORMAT_V2, 1, 1, "TOKEN", &[]).is_err());
         let last = sealed.len() - 1;
         sealed[last] ^= 1;
-        assert!(decrypt_env(&dek, 1, "TOKEN", &sealed).is_err());
+        assert!(decrypt_env(&dek, ENV_FORMAT_V2, 1, 1, "TOKEN", &sealed).is_err());
     }
 
     #[test]

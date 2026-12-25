@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instance_env SET ciphertext = $2, format_version = 1\n         WHERE profile_id = $1 AND env_var = 'TOKEN'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31ee2b87b39df5fd0019af17f0606b1a63e7448c4962629f9d2d853369d721a9"
+}

@@ -60,9 +60,9 @@ impl AppState {
         }
     }
 
-    /// Held while an instance's connection is refreshed.
-    pub fn connection_lock(&self, instance_id: i64) -> &Mutex<()> {
-        &self.connection_locks[instance_id.unsigned_abs() as usize % CONNECTION_LOCKS]
+    /// Held while a profile's connection is refreshed.
+    pub fn connection_lock(&self, profile_id: i64) -> &Mutex<()> {
+        &self.connection_locks[profile_id.unsigned_abs() as usize % CONNECTION_LOCKS]
     }
 
     /// Whether the operator lets users define servers of this kind.

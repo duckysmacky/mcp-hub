@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO instances (user_id, slug, server_id, custom)\n           VALUES ($1, $2, $3, $4)\n           RETURNING id, user_id, slug, server_id, enabled, needs_attention,\n                     disabled_tools AS \"disabled_tools: Json<Vec<String>>\",\n                  custom AS \"custom?: Json<CustomServer>\",\n                     created_at, updated_at",
+  "query": "UPDATE instances\n           SET slug = COALESCE($3, slug),\n               disabled_tools = COALESCE($4, disabled_tools),\n               fallback_profile_id = CASE WHEN $5 THEN $6 ELSE fallback_profile_id END,\n               updated_at = now()\n           WHERE id = $1 AND user_id = $2\n           RETURNING id, user_id, slug, server_id, enabled, needs_attention,\n                     disabled_tools AS \"disabled_tools: Json<Vec<String>>\",\n                     custom AS \"custom?: Json<CustomServer>\",\n                     fallback_profile_id, created_at, updated_at",
   "describe": {
     "columns": [
       {
@@ -93,6 +93,17 @@
       },
       {
         "ordinal": 8,
+        "name": "fallback_profile_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "instances",
+            "name": "fallback_profile_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -117,9 +128,11 @@
     "parameters": {
       "Left": [
         "Int8",
+        "Int8",
         "Text",
-        "Text",
-        "Jsonb"
+        "Jsonb",
+        "Bool",
+        "Int8"
       ]
     },
     "nullable": [
@@ -131,9 +144,10 @@
       true,
       false,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "831c93525d05437df5711793c2f10ff1e3cd1d64ba5387fa9f795b588afb2690"
+  "hash": "22de237ded42c358a7ba450ae729e6a11b66ce130b4521cd5becc4890504b15f"
 }

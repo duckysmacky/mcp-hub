@@ -40,6 +40,12 @@ pub struct Behaviour {
     pub modern: bool,
     pub tool_list_as_events: bool,
     pub forced_status: Option<u16>,
+    /// Extra tools exposed only to specific accounts (account -> tool objects).
+    pub extra_tools: HashMap<String, Vec<Value>>,
+    /// If true, `tools/list` splits across two pages with `nextCursor` and sets `cacheScope`.
+    pub paginated_tools: bool,
+    /// When set, non-initialize calls for this account return 404.
+    pub expire_account: Option<String>,
 
     pub registration: bool,
     pub pkce: bool,
@@ -61,6 +67,9 @@ impl Default for Behaviour {
             modern: false,
             tool_list_as_events: false,
             forced_status: None,
+            extra_tools: HashMap::new(),
+            paginated_tools: false,
+            expire_account: None,
             registration: true,
             pkce: true,
             issuer: None,
@@ -317,6 +326,9 @@ async fn mcp_post(State(remote): State<FakeRemote>, headers: HeaderMap, body: By
             return (StatusCode::BAD_REQUEST, Json(body)).into_response();
         }
     } else if method != "initialize" {
+        if behaviour.expire_account.as_deref() == Some(account.as_str()) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         match session {
             None => return StatusCode::BAD_REQUEST.into_response(),
             Some(session) if !session.starts_with("remote-session") => {
@@ -330,8 +342,8 @@ async fn mcp_post(State(remote): State<FakeRemote>, headers: HeaderMap, body: By
     }
 
     let result = match method {
-        "initialize" => json!({
-            "protocolVersion": "2025-11-25",
+        "initialize" | "server/discover" => json!({
+            "protocolVersion": if behaviour.modern { "2026-07-28" } else { "2025-11-25" },
             "capabilities": {
                 "tools": { "listChanged": true },
                 "resources": {},
@@ -340,7 +352,29 @@ async fn mcp_post(State(remote): State<FakeRemote>, headers: HeaderMap, body: By
             "serverInfo": { "name": "fake-remote", "version": "1" },
             "clientCapabilities": message["params"]["capabilities"],
         }),
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => {
+            let mut list = tools().as_array().unwrap().clone();
+            if let Some(extra) = behaviour.extra_tools.get(&account) {
+                list.extend(extra.iter().cloned());
+            }
+            if behaviour.paginated_tools {
+                let cursor = message["params"]["cursor"].as_str();
+                match cursor {
+                    None => json!({
+                        "tools": &list[..1],
+                        "nextCursor": "page-2",
+                        "cacheScope": "public",
+                    }),
+                    Some("page-2") => json!({
+                        "tools": &list[1..],
+                        "cacheScope": "public",
+                    }),
+                    _ => json!({ "tools": [] }),
+                }
+            } else {
+                json!({ "tools": list })
+            }
+        }
         "tools/call" => {
             let text = match message["params"]["name"].as_str().unwrap() {
                 "whoami" => account,

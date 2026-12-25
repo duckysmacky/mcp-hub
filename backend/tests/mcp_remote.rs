@@ -478,7 +478,10 @@ async fn an_oauth_login_connects_the_instance(pool: PgPool) {
     assert_eq!(described["remote_url"], remote.url());
     assert_eq!(described["auth"], "oauth");
     assert!(described["package"].is_null());
-    assert_eq!(described["connection"]["state"], "not_connected");
+    assert_eq!(
+        described["profiles"][0]["connection"]["state"],
+        "not_connected"
+    );
     // Helper's start came before connecting, so it was refused.
     assert_eq!(described["enabled"], false);
     let start = app
@@ -508,8 +511,11 @@ async fn an_oauth_login_connects_the_instance(pool: PgPool) {
         (format!("/instances/{id}"), "connected")
     );
     let described = instance(&app, &cookie, id).await;
-    assert_eq!(described["connection"]["state"], "connected");
-    assert_eq!(described["connection"]["issuer"], remote.origin);
+    assert_eq!(described["profiles"][0]["connection"]["state"], "connected");
+    assert_eq!(
+        described["profiles"][0]["connection"]["issuer"],
+        remote.origin
+    );
     assert!(!described.to_string().contains("service-"), "{described}");
 
     // It worked once and never again.
@@ -622,7 +628,7 @@ async fn an_answer_from_the_wrong_service_is_refused(pool: PgPool) {
     assert_eq!(result, "denied");
     // The old connection survived all of that.
     assert_eq!(
-        connected.instance().await["connection"]["state"],
+        connected.instance().await["profiles"][0]["connection"]["state"],
         "connected"
     );
 }
@@ -747,7 +753,10 @@ async fn a_rejected_refresh_asks_to_reconnect(pool: PgPool) {
 
     let described = connected.instance().await;
     assert_eq!(described["needs_attention"], "reconnect_required");
-    assert_eq!(described["connection"]["state"], "reconnect_required");
+    assert_eq!(
+        described["profiles"][0]["connection"]["state"],
+        "reconnect_required"
+    );
     assert_eq!(described["enabled"], true);
 
     // Nothing is sent until the user reconnects, which clears the flag.
@@ -801,7 +810,10 @@ async fn tokens_are_never_sent_to_a_changed_address(pool: PgPool) {
     assert!(error_text(&read_json_rpc(response).await).contains("reconnect it"));
     assert_eq!(connected.remote.seen().len(), before);
     let described = connected.instance().await;
-    assert_eq!(described["connection"]["state"], "reconnect_required");
+    assert_eq!(
+        described["profiles"][0]["connection"]["state"],
+        "reconnect_required"
+    );
     assert_eq!(described["needs_attention"], "reconnect_required");
 }
 
@@ -816,7 +828,10 @@ async fn disconnecting_forgets_the_tokens_and_stops_the_instance(pool: PgPool) {
     };
     assert_eq!(disconnect().await.status(), StatusCode::NO_CONTENT);
     let described = connected.instance().await;
-    assert_eq!(described["connection"]["state"], "not_connected");
+    assert_eq!(
+        described["profiles"][0]["connection"]["state"],
+        "not_connected"
+    );
     assert_eq!(described["enabled"], false);
     assert_eq!(connected.start().await, StatusCode::CONFLICT);
     assert_eq!(disconnect().await.status(), StatusCode::NOT_FOUND);

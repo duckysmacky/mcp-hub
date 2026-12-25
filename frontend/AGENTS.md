@@ -95,6 +95,7 @@ If the user isn't logged in, send them to `/login?next=/consent?request=...` and
 - Start / Stop / Restart map to enable / disable (kills sessions) / kill all sessions. Ask for confirmation before Stop and Restart, because they drop live agent connections. The same goes for renaming, which stops running processes too.
 - A custom instance also has an editable definition panel (`CustomServerPanel`). Saving asks for confirmation, because it stops running processes.
 - A remote server has no process: Restart, the output panel and the process rows are hidden, and an enabled one reads `READY`. One with an OAuth login gets `ConnectionPanel`. **Connect** leaves for the service's page and comes back to the instance with `?connection=<result>`, which the `(app)` layout turns into a toast.
+- `ProfilesPanel` manages named accounts on the instance. With one profile it only offers **Add profile** (with a form naming both accounts and stating the 2+ profile limits); with 2+ profiles it lists them with Rename, Remove, and the fallback setting, and a `SegmentedControl` switches which profile's login or env values are shown.
 - The tool filter saves on click, needs no restart, and is empty until a connected client has listed tools.
 
 ### Connected clients

@@ -39,7 +39,7 @@ pub async fn post(
         return initialize(target, server, message).await;
     }
     let session = find_session(target, headers)?;
-    let tool_list = tool_list_page(&message);
+    let tool_list = tool_list_page(target, &message);
     match kind {
         Message::Request => match session.request(message).await {
             Ok(mut response) => {
@@ -83,6 +83,7 @@ async fn initialize(
         .start_session(StartRequest {
             user_id: target.auth.user_id,
             instance_id: target.instance.id,
+            profile_id: target.profile_id,
             runtime: server.runtime,
             server: &resolved,
             args: &server.bin_args,
@@ -111,6 +112,7 @@ async fn initialize(
             &session.session_id,
             target.auth.user_id,
             target.instance.id,
+            target.profile_id,
         );
         return Ok(Json(response).into_response());
     }
@@ -125,7 +127,12 @@ fn find_session(target: &Target<'_>, headers: &HeaderMap) -> Result<Arc<BridgeSe
     target
         .state
         .supervisor
-        .session(session_id, target.auth.user_id, target.instance.id)
+        .session(
+            session_id,
+            target.auth.user_id,
+            target.instance.id,
+            target.profile_id,
+        )
         .ok_or(McpError::NotFound)
 }
 
@@ -177,11 +184,12 @@ async fn next_event(
 
 pub fn delete(target: &Target<'_>, headers: &HeaderMap) -> Result<Response, McpError> {
     let session_id = required_session_id(headers)?;
-    let ended =
-        target
-            .state
-            .supervisor
-            .end_session(session_id, target.auth.user_id, target.instance.id);
+    let ended = target.state.supervisor.end_session(
+        session_id,
+        target.auth.user_id,
+        target.instance.id,
+        target.profile_id,
+    );
     if ended {
         Ok(StatusCode::NO_CONTENT.into_response())
     } else {

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT format_version FROM instance_env WHERE profile_id = $1 AND env_var = 'TOKEN'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "format_version",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "instance_env",
+            "name": "format_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1b84f6c34193b2ea21085b917567cbbb181a015fd80778168d09d5fb3b72b477"
+}

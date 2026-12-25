@@ -10,8 +10,9 @@ use axum::{
     routing::{delete, get, post},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use super::instances::{check_custom, owned_instance, template_of};
+use super::instances::{ProfileQuery, check_custom, owned_instance, resolve_profile, template_of};
 use crate::{
     app_state::AppState,
     audit,
@@ -85,6 +86,7 @@ async fn connect_instance(
     State(state): State<AppState>,
     session: CurrentSession,
     Path(id): Path<i64>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<Json<ConnectResponse>, ApiError> {
     let instance = owned_instance(&state, &session, id).await?;
     let template = template_of(&state, &instance)?;
@@ -92,8 +94,9 @@ async fn connect_instance(
         .remote()
         .filter(|server| server.auth == RemoteAuth::Oauth)
         .ok_or_else(|| ApiError::BadRequest("this server has no login to connect".to_owned()))?;
+    let profile = resolve_profile(&state, &session, id, query.profile).await?;
     let dek = session.dek()?;
-    let authorize_url = connect::begin(&state, session.user_id, id, server, &dek).await?;
+    let authorize_url = connect::begin(&state, session.user_id, profile.id, server, &dek).await?;
     Ok(Json(ConnectResponse {
         authorize_url: authorize_url.into(),
     }))
@@ -103,9 +106,11 @@ async fn disconnect_instance(
     State(state): State<AppState>,
     session: CurrentSession,
     Path(id): Path<i64>,
+    Query(query): Query<ProfileQuery>,
 ) -> Result<StatusCode, ApiError> {
     owned_instance(&state, &session, id).await?;
-    if !db::connections::delete(&state.pool, session.user_id, id).await? {
+    let profile = resolve_profile(&state, &session, id, query.profile).await?;
+    if !db::connections::delete(&state.pool, session.user_id, id, profile.id).await? {
         return Err(ApiError::NotFound);
     }
     state.supervisor.stop_instance(id);
@@ -114,7 +119,7 @@ async fn disconnect_instance(
         Some(session.user_id),
         Some(id),
         "disconnected",
-        None,
+        Some(json!({ "profile_id": profile.id })),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

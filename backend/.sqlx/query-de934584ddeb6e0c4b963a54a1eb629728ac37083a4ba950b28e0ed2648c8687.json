@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.id\n         FROM instances i\n         JOIN instance_profiles p ON p.instance_id = i.id\n         WHERE i.id = $1 AND i.user_id = $2 AND p.id = $3\n         FOR UPDATE OF i",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "instances",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "de934584ddeb6e0c4b963a54a1eb629728ac37083a4ba950b28e0ed2648c8687"
+}

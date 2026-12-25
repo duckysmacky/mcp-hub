@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instance_connections\n         SET reconnect_required = true\n         WHERE id = $2 AND profile_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c2ae9e7dd179704bd9df9f38ed08bf9b914abdfdb1b950934549630fcc4ac75d"
+}

@@ -118,7 +118,7 @@ async fn resetting_a_password_wipes_stored_values_and_access(pool: PgPool) {
         .json()
         .await
         .unwrap();
-    assert_eq!(instance["env"], json!([]));
+    assert_eq!(instance["profiles"][0]["env"], json!([]));
     assert_eq!(instance["enabled"], false);
     assert_eq!(instance["needs_attention"], "secrets_reset");
 
@@ -156,7 +156,7 @@ async fn resetting_a_password_wipes_stored_values_and_access(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(bob["enabled"], true);
-    assert_eq!(bob["env"][0]["var"], "TOKEN");
+    assert_eq!(bob["profiles"][0]["env"][0]["var"], "TOKEN");
 }
 
 #[sqlx::test]

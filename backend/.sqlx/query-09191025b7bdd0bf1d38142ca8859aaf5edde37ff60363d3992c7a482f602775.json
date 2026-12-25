@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM instance_env WHERE instance_id = $1 AND env_var = $2",
+  "query": "INSERT INTO instance_profiles (instance_id, label) VALUES ($1, $2)",
   "describe": {
     "columns": [],
     "parameters": {
@@ -11,5 +11,5 @@
     },
     "nullable": []
   },
-  "hash": "2a78a3e186f2ac39c9fc742ba58c4e194128ea5435dc4f08b0f5fc636eaf2b2e"
+  "hash": "09191025b7bdd0bf1d38142ca8859aaf5edde37ff60363d3992c7a482f602775"
 }

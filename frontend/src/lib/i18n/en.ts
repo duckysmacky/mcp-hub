@@ -176,6 +176,8 @@ export const en = {
 		disconnectTitle: 'Disconnect from the service?',
 		disconnectDetail:
 			"The hub forgets this login and the instance stops. To end the access itself, also remove the hub in the service's own settings.",
+		disconnectProfileDetail:
+			"The hub forgets this profile's login. Other connected profiles stay on. To end the access itself, also remove the hub in the service's own settings.",
 		disconnected: 'Disconnected',
 		reconnectLead: 'The login at the service has expired.',
 		reconnectBody: 'Reconnect to let your apps use this server again.',
@@ -244,7 +246,48 @@ export const en = {
 		kvPackage: 'Package',
 		kvProcesses: 'Processes',
 		liveCount: (count: number) => `${count} live`,
-		kvLastExit: 'Last exit'
+		kvLastExit: 'Last exit',
+		kvProfiles: 'Profiles'
+	},
+	profiles: {
+		heading: 'Profiles',
+		count: (current: number, max: number) => `${current} / ${max}`,
+		singleHelp:
+			'Use several accounts of this service behind the same connection URL. Each profile keeps its own login or values.',
+		add: 'Add profile',
+		adding: 'Adding',
+		currentName: 'Name for current account',
+		currentPlaceholder: 'Work',
+		newName: 'Name for new account',
+		newPlaceholder: 'Personal',
+		labelHelp: '1-40 characters, unique on this instance.',
+		sameNames: 'Give each profile a different name.',
+		nameRequired: 'Enter a profile name.',
+		limitsTag: 'With 2+ profiles',
+		limitsBody:
+			'Only tools are exposed (no resources, prompts, elicitation, or server streams). Connected clients get access to every profile on this instance, including ones added later. Running processes stop so clients reload the tool list.',
+		addedNote:
+			'Connected clients also get access to the new profile. Running processes stop so clients reload the tool list.',
+		rename: 'Rename',
+		save: 'Save',
+		saving: 'Saving',
+		remove: 'Remove',
+		removing: 'Removing',
+		removeTitle: (label: string) => `Remove profile ${label}?`,
+		removeDetail:
+			"Deletes this profile's saved values or service login and stops running processes. This can't be undone.",
+		removeAction: 'Remove profile',
+		added: (label: string) => `Profile ${label} added`,
+		renamed: (label: string) => `Profile renamed to ${label}`,
+		removed: (label: string) => `Profile ${label} removed`,
+		fallbackLabel: 'When no profile is named',
+		fallbackAsk: 'Ask (require hub_profile)',
+		fallbackUse: (label: string) => `Use ${label}`,
+		fallbackHelp:
+			'Agents choose a profile via the hub_profile argument. Set a default to make it optional; changing this stops running processes.',
+		fallbackSaved: 'Default profile setting saved',
+		switcherLabel: 'Profile credentials',
+		missingValues: 'Missing values'
 	},
 	env: {
 		heading: 'Environment variables',
@@ -348,7 +391,7 @@ export const en = {
 		redirectLabel: 'You will be sent back to',
 		redirectHelp: 'The client name is self-reported. Trust the redirect host, not the name.',
 		scope:
-			'It can call every enabled tool on this instance as you, until you revoke it under Connected clients.',
+			'It can call every enabled tool on this instance across all of its profiles, including profiles you add later, until you revoke it under Connected clients.',
 		deny: 'Deny',
 		denying: 'Denying',
 		approve: 'Approve',

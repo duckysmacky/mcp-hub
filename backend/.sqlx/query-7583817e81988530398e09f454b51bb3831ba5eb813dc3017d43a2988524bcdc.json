@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM instance_connections\n         WHERE profile_id IN (\n             SELECT p.id FROM instance_profiles p\n             JOIN instances i ON i.id = p.instance_id\n             WHERE i.user_id = $1\n         )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7583817e81988530398e09f454b51bb3831ba5eb813dc3017d43a2988524bcdc"
+}

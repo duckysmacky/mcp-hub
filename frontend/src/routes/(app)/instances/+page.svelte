@@ -1,7 +1,7 @@
 <script lang="ts">
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
-	import { statusLabel } from '#lib/status.ts';
+	import { missingRequiredValues, statusLabel } from '#lib/status.ts';
 	import { resolve } from '$app/paths';
 	import type { PageProps } from './$types';
 
@@ -36,18 +36,14 @@
 	<section class="cb-panel">
 		<div class="cb-rows">
 			{#each data.rows as { instance, status } (instance.id)}
+				{@const badge = statusLabel(status, missingRequiredValues(instance.profiles))}
 				<a
-					class={[
-						'cb-row cb-row--link',
-						statusLabel(status, instance.missing_required).tone === 'warn' && 'cb-row--warn'
-					]}
+					class={['cb-row cb-row--link', badge.tone === 'warn' && 'cb-row--warn']}
 					href={resolve('/(app)/instances/[id]', { id: String(instance.id) })}
 				>
 					<strong class="slug">{instance.slug}</strong>
 					<span class="server">{instance.server_id}</span>
-					<span class="state"
-						><StatusBadge status={statusLabel(status, instance.missing_required)} /></span
-					>
+					<span class="state"><StatusBadge status={badge} /></span>
 				</a>
 			{/each}
 		</div>

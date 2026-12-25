@@ -5,12 +5,14 @@
 
 	let {
 		connection,
+		profileLabel,
 		isConnecting,
 		isDisconnecting,
 		onconnect,
 		ondisconnect
 	}: {
 		connection: Connection;
+		profileLabel?: string;
 		isConnecting: boolean;
 		isDisconnecting: boolean;
 		onconnect: () => void;
@@ -26,7 +28,7 @@
 
 <section class="cb-panel">
 	<div class="cb-panel-head">
-		<h2 class="cb-label">{t.panel}</h2>
+		<h2 class="cb-label">{profileLabel ? `${t.panel} - ${profileLabel}` : t.panel}</h2>
 		<span class={['state', 'cb-state', `cb-state--${TONES[connection.state]}`]}>
 			{t.state[connection.state]}
 		</span>

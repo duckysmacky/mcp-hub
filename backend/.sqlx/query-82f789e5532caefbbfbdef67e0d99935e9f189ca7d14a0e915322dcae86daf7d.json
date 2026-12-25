@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT env_var, ciphertext FROM instance_env WHERE instance_id = $1",
+  "query": "SELECT env_var, ciphertext, format_version FROM instance_env WHERE profile_id = $1",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "ciphertext"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "format_version",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "instance_env",
+            "name": "format_version"
+          }
+        }
       }
     ],
     "parameters": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "ffb477a19bb37f521f6d8077ca8d2b4b6a268a1b53c1d8dcd5ccb3912d39e8e5"
+  "hash": "82f789e5532caefbbfbdef67e0d99935e9f189ca7d14a0e915322dcae86daf7d"
 }

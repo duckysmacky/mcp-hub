@@ -9,6 +9,8 @@
 
 	let {
 		instanceId,
+		profileId,
+		profileLabel,
 		slug,
 		env,
 		specs,
@@ -19,6 +21,8 @@
 		onrestart
 	}: {
 		instanceId: number;
+		profileId: number;
+		profileLabel?: string;
 		slug: string;
 		env: EnvStatus[];
 		specs: EnvSpec[];
@@ -39,7 +43,8 @@
 
 	let removing = $state<string | null>(null);
 
-	const pathOf = (name: string) => `/instances/${instanceId}/env/${encodeURIComponent(name)}`;
+	const pathOf = (name: string) =>
+		`/instances/${instanceId}/env/${encodeURIComponent(name)}?profile=${profileId}`;
 
 	/** Throws on failure, so the row can show the error beside its own input. */
 	async function save(name: string, value: string) {
@@ -78,7 +83,13 @@
 
 <section class="cb-panel">
 	<div class="cb-panel-head">
-		<h2 class="cb-label">{isRemote ? t.headingRemote : t.heading}</h2>
+		<h2 class="cb-label">
+			{profileLabel
+				? `${isRemote ? t.headingRemote : t.heading} - ${profileLabel}`
+				: isRemote
+					? t.headingRemote
+					: t.heading}
+		</h2>
 		<span class="cb-hint">{t.hint}</span>
 	</div>
 

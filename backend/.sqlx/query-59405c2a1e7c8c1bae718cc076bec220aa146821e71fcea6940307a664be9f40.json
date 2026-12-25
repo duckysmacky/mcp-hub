@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM connection_attempts\n         WHERE state_hash = $1 AND user_id = $2 AND expires_at > now()\n         RETURNING id, instance_id, server_url, issuer, sealed",
+  "query": "DELETE FROM connection_attempts\n         USING instance_profiles\n         WHERE connection_attempts.profile_id = instance_profiles.id\n           AND connection_attempts.state_hash = $1\n           AND connection_attempts.user_id = $2\n           AND connection_attempts.expires_at > now()\n         RETURNING connection_attempts.id, connection_attempts.profile_id,\n                   instance_profiles.instance_id, connection_attempts.server_url,\n                   connection_attempts.issuer, connection_attempts.sealed",
   "describe": {
     "columns": [
       {
@@ -16,17 +16,28 @@
       },
       {
         "ordinal": 1,
-        "name": "instance_id",
+        "name": "profile_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
             "table": "connection_attempts",
-            "name": "instance_id"
+            "name": "profile_id"
           }
         }
       },
       {
         "ordinal": 2,
+        "name": "instance_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "instance_profiles",
+            "name": "instance_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "server_url",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "issuer",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "sealed",
         "type_info": "Bytea",
         "origin": {
@@ -70,8 +81,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "e4432b0725f0c6447af95411719be66ec726442bf8da7c0019d263a34826c341"
+  "hash": "59405c2a1e7c8c1bae718cc076bec220aa146821e71fcea6940307a664be9f40"
 }

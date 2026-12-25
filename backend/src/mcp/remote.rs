@@ -36,7 +36,7 @@ pub async fn post(
     message: Value,
 ) -> Result<Response, McpError> {
     let id = message.get("id").cloned();
-    let tool_list = tool_list_page(&message);
+    let tool_list = tool_list_page(target, &message);
     let timeout = match kind {
         Message::Initialize => target.initialize_timeout(),
         _ => target.request_timeout(),
@@ -104,10 +104,11 @@ async fn send(
     server: &RemoteServer,
     request: Request<'_>,
 ) -> Result<Result<relay::Answer, String>, McpError> {
-    let upstream = target
-        .state
-        .supervisor
-        .remote(target.auth.user_id, target.instance.id);
+    let upstream =
+        target
+            .state
+            .supervisor
+            .remote(target.auth.user_id, target.instance.id, target.profile_id);
     let session_id = known_session(&upstream, request.headers)?;
 
     let values = target.decrypt_env().await?;
@@ -226,12 +227,10 @@ async fn access_token(
         target.instance.id
     );
     let expired = || format!("the connection to this server expired; reconnect it at {page}");
-    if target.instance.needs_attention.as_deref() == Some("reconnect_required") {
-        return Ok(Err(expired()));
-    }
     let request = TokenRequest {
         user_id: target.auth.user_id,
         instance_id: target.instance.id,
+        profile_id: target.profile_id,
         server: server.clone(),
         refused,
     };

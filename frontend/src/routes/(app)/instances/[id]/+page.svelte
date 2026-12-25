@@ -10,12 +10,14 @@
 	import CustomServerPanel from '#lib/components/CustomServerPanel.svelte';
 	import EnvVars from '#lib/components/EnvVars.svelte';
 	import LogPanel from '#lib/components/LogPanel.svelte';
+	import ProfilesPanel from '#lib/components/ProfilesPanel.svelte';
+	import SegmentedControl from '#lib/components/SegmentedControl.svelte';
 	import SlugField from '#lib/components/SlugField.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import ToolFilter from '#lib/components/ToolFilter.svelte';
 	import { loginKind } from '#lib/custom-server.ts';
-	import { failedExit, statusLabel } from '#lib/status.ts';
+	import { failedExit, missingRequiredValues, statusLabel } from '#lib/status.ts';
 	import { toasts } from '#lib/toasts.svelte.ts';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -42,15 +44,36 @@
 	const path = $derived(`/instances/${instance.id}`);
 	const specs = $derived(instance.custom?.env ?? server?.env ?? []);
 	const isRemote = $derived((instance.type ?? instance.custom?.type) === 'remote');
+	const isMultiProfile = $derived(instance.profiles.length > 1);
 
-	let status = $derived<InstanceStatus>(data.status);
-	const label = $derived(statusLabel(status, instance.missing_required));
-	const lastFailure = $derived(failedExit(status));
+	let selectedProfileKey = $state('');
+	const selectedProfile = $derived(
+		instance.profiles.find((profile) => String(profile.id) === selectedProfileKey) ??
+			instance.profiles[0]
+	);
+	$effect(() => {
+		if (selectedProfile && String(selectedProfile.id) !== selectedProfileKey) {
+			selectedProfileKey = String(selectedProfile.id);
+		}
+	});
+	const profileOptions = $derived(
+		instance.profiles.map((profile) => ({ value: String(profile.id), label: profile.label }))
+	);
 	const cannotStart = $derived(
 		instance.needs_attention === 'server_removed' ||
 			instance.needs_attention === 'server_disabled' ||
 			instance.needs_attention === 'custom_disabled'
 	);
+	const hasProfileCredentials = $derived(
+		Boolean(selectedProfile?.connection && !cannotStart) ||
+			specs.length > 0 ||
+			instance.profiles.some((profile) => profile.env.length > 0)
+	);
+	const blockingMissing = $derived(missingRequiredValues(instance.profiles));
+
+	let status = $derived<InstanceStatus>(data.status);
+	const label = $derived(statusLabel(status, blockingMissing));
+	const lastFailure = $derived(failedExit(status));
 
 	let tools = $derived<ToolStatus[]>(data.tools);
 	let slug = $derived(instance.slug);
@@ -96,26 +119,45 @@
 
 	const start = () => act('start', () => api.post(`${path}/start`));
 
-	const connect = () =>
-		act('connect', async () => {
-			const { authorize_url } = await api.post<{ authorize_url: string }>(`${path}/connect`);
+	const connect = () => {
+		if (!selectedProfile) return;
+		const profileId = selectedProfile.id;
+		return act('connect', async () => {
+			const { authorize_url } = await api.post<{ authorize_url: string }>(
+				`${path}/connect?profile=${profileId}`
+			);
 			// This leaves the site on purpose, for the service's own login page.
 			window.location.assign(authorize_url);
 			// Stays busy until the browser has left.
 			await new Promise(() => {});
 		});
+	};
 
 	function askToDisconnect() {
+		if (!selectedProfile) return;
+		const profileId = selectedProfile.id;
+		const otherConnected = instance.profiles.some(
+			(profile) => profile.id !== profileId && profile.connection?.state === 'connected'
+		);
 		confirmation = {
 			name: 'disconnect',
 			title: i18n.t.remote.disconnectTitle,
-			detail: i18n.t.remote.disconnectDetail,
+			detail: otherConnected
+				? i18n.t.remote.disconnectProfileDetail
+				: i18n.t.remote.disconnectDetail,
 			action: i18n.t.remote.disconnect,
 			run: async () => {
-				await api.delete(`${path}/connection`);
+				await api.delete(`${path}/connection?profile=${profileId}`);
 				toasts.show('ok', i18n.t.remote.disconnected);
 			}
 		};
+	}
+
+	async function onProfilesChange(selectProfileId?: number) {
+		await invalidateAll();
+		if (selectProfileId !== undefined) {
+			selectedProfileKey = String(selectProfileId);
+		}
 	}
 
 	function askToStop() {
@@ -273,10 +315,10 @@
 	</Banner>
 {/if}
 
-{#if instance.missing_required.length > 0 && !cannotStart}
+{#if blockingMissing.length > 0 && !cannotStart}
 	<Banner tone="warn" tag={t.needsAttention}>
 		<strong>{t.missingLead}</strong>
-		{t.missingBody(instance.missing_required.join(', '))}
+		{t.missingBody(blockingMissing.join(', '))}
 	</Banner>
 {/if}
 
@@ -293,28 +335,56 @@
 			<ClientGuides slug={instance.slug} url={instance.url} />
 		</section>
 
-		{#if instance.connection && !cannotStart}
-			<ConnectionPanel
-				connection={instance.connection}
-				isConnecting={pendingAction === 'connect'}
-				isDisconnecting={pendingAction === 'disconnect'}
-				onconnect={connect}
-				ondisconnect={askToDisconnect}
+		{#if !cannotStart}
+			<ProfilesPanel
+				instanceId={instance.id}
+				slug={instance.slug}
+				profiles={instance.profiles}
+				fallbackProfileId={instance.fallback_profile_id}
+				onchange={onProfilesChange}
 			/>
 		{/if}
 
-		{#if specs.length > 0 || instance.env.length > 0}
-			<EnvVars
-				instanceId={instance.id}
-				slug={instance.slug}
-				env={instance.env}
-				{specs}
-				{isRemote}
-				missingRequired={instance.missing_required}
-				liveProcesses={status.live_processes}
-				onchange={invalidateAll}
-				onrestart={askToRestart}
-			/>
+		{#if isMultiProfile && hasProfileCredentials}
+			<div class="profile-switcher">
+				<SegmentedControl
+					label={i18n.t.profiles.switcherLabel}
+					name="active-profile"
+					options={profileOptions}
+					bind:value={selectedProfileKey}
+				/>
+			</div>
+		{/if}
+
+		{#if selectedProfile}
+			{#if selectedProfile.connection && !cannotStart}
+				<ConnectionPanel
+					connection={selectedProfile.connection}
+					profileLabel={isMultiProfile ? selectedProfile.label : undefined}
+					isConnecting={pendingAction === 'connect'}
+					isDisconnecting={pendingAction === 'disconnect'}
+					onconnect={connect}
+					ondisconnect={askToDisconnect}
+				/>
+			{/if}
+
+			{#if specs.length > 0 || selectedProfile.env.length > 0}
+				{#key selectedProfile.id}
+					<EnvVars
+						instanceId={instance.id}
+						profileId={selectedProfile.id}
+						profileLabel={isMultiProfile ? selectedProfile.label : undefined}
+						slug={instance.slug}
+						env={selectedProfile.env}
+						{specs}
+						{isRemote}
+						missingRequired={selectedProfile.missing_required}
+						liveProcesses={status.live_processes}
+						onchange={invalidateAll}
+						onrestart={askToRestart}
+					/>
+				{/key}
+			{/if}
 		{/if}
 
 		{#if instance.custom?.type === 'local' && !cannotStart}
@@ -365,6 +435,12 @@
 					<dt>{t.kvStatus}</dt>
 					<dd><StatusBadge status={label} /></dd>
 				</div>
+				{#if isMultiProfile}
+					<div class="cb-kv">
+						<dt>{t.kvProfiles}</dt>
+						<dd>{instance.profiles.length}</dd>
+					</div>
+				{/if}
 				{#if isRemote}
 					<div class="cb-kv">
 						<dt>{i18n.t.remote.kvAddress}</dt>
@@ -421,6 +497,10 @@
 <style>
 	.crumb-here {
 		color: var(--text);
+	}
+	.profile-switcher {
+		display: flex;
+		flex-wrap: wrap;
 	}
 	.fields {
 		display: flex;

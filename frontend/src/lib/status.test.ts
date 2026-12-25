@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { InstanceStatus } from '#lib/api/types.ts';
-import { statusLabel } from './status';
+import { missingRequiredValues, statusLabel } from './status';
 
 const base: InstanceStatus = {
 	enabled: true,
@@ -52,4 +52,14 @@ test('needing attention wins over everything', () => {
 
 test('missing required values need attention, even while stopped', () => {
 	expect(wordFor({ enabled: false }, ['TAIGA_TOKEN'])).toBe('NEEDS ATTENTION');
+});
+
+test('multi-profile instances only need attention when no profile is complete', () => {
+	expect(missingRequiredValues([{ missing_required: ['TOKEN'] }])).toEqual(['TOKEN']);
+	expect(
+		missingRequiredValues([{ missing_required: ['TOKEN'] }, { missing_required: [] }])
+	).toEqual([]);
+	expect(
+		missingRequiredValues([{ missing_required: ['TOKEN'] }, { missing_required: ['TOKEN'] }])
+	).toEqual(['TOKEN']);
 });

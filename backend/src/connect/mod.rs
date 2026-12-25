@@ -144,7 +144,7 @@ pub async fn detect_auth(
 pub async fn begin(
     state: &AppState,
     user_id: i64,
-    instance_id: i64,
+    profile_id: i64,
     server: &RemoteServer,
     dek: &Dek,
 ) -> Result<Url, ConnectError> {
@@ -183,7 +183,7 @@ pub async fn begin(
         db::connections::NewAttempt {
             state_hash: &login_state.hash(),
             user_id,
-            instance_id,
+            profile_id,
             server_url: server.url.as_str(),
             issuer: &service.issuer,
         },
@@ -301,7 +301,7 @@ pub async fn finish(
     };
     db::connections::store(
         &state.pool,
-        instance_id,
+        attempt.profile_id,
         &attempt.server_url,
         &attempt.issuer,
         expires_at,
@@ -315,7 +315,7 @@ pub async fn finish(
         Some(user_id),
         Some(instance_id),
         "connected",
-        Some(json!({ "issuer": attempt.issuer })),
+        Some(json!({ "issuer": attempt.issuer, "profile_id": attempt.profile_id })),
     )
     .await;
     Ok(Finished::Connected { instance_id })
@@ -351,6 +351,7 @@ impl From<crypto::CryptoError> for TokenUnavailable {
 pub struct TokenRequest {
     pub user_id: i64,
     pub instance_id: i64,
+    pub profile_id: i64,
     pub server: RemoteServer,
     /// The token the server just refused, which must not be handed out again.
     pub refused: Option<Zeroizing<String>>,
@@ -379,11 +380,11 @@ async fn load(
     dek: &Dek,
     request: &TokenRequest,
 ) -> Result<(Connection, SealedConnection), TokenUnavailable> {
-    let row = db::connections::get(&state.pool, request.instance_id)
+    let row = db::connections::get(&state.pool, request.profile_id)
         .await?
         .ok_or(TokenUnavailable::NotConnected)?;
-    // The operator changed the server's address: its tokens must not go to the new one.
-    if row.server_url != request.server.url.as_str() {
+    // The operator changed the server's address, or a refresh already failed.
+    if row.reconnect_required || row.server_url != request.server.url.as_str() {
         return Err(TokenUnavailable::Expired);
     }
     let connection = open(
@@ -416,7 +417,7 @@ async fn refresh(
     request: &TokenRequest,
 ) -> Result<Zeroizing<String>, TokenUnavailable> {
     // Many services end a connection when a refresh token is used twice.
-    let _guard = state.connection_lock(request.instance_id).lock().await;
+    let _guard = state.connection_lock(request.profile_id).lock().await;
     let (row, mut connection) = load(state, dek, request).await?;
     if is_usable(&row, &connection, request) {
         return Ok(connection.access_token);
@@ -447,13 +448,13 @@ async fn refresh(
             };
         }
         Err(TokenError::Rejected) => {
-            if db::connections::flag_expired(&state.pool, request.instance_id, row.id).await? {
+            if db::connections::flag_expired(&state.pool, request.profile_id, row.id).await? {
                 audit::record(
                     &state.pool,
                     Some(request.user_id),
                     Some(request.instance_id),
                     "connection_expired",
-                    None,
+                    Some(json!({ "profile_id": request.profile_id })),
                 )
                 .await;
             }

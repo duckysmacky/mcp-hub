@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 use crate::{
     bridge::tools::ToolSummary,
     catalog::CustomServer,
+    crypto,
     error::{ApiError, conflict_on_duplicate},
 };
 
@@ -14,6 +15,11 @@ use crate::{
 const MAX_STORED_TOOLS: i32 = 5000;
 
 const SLUG_TAKEN: &str = "you already have an instance with this slug";
+const PROFILE_LABEL_TAKEN: &str = "this instance already has a profile with that name";
+
+pub const DEFAULT_PROFILE_LABEL: &str = "Default";
+pub const MAX_PROFILES_PER_INSTANCE: i64 = 10;
+pub const MAX_PROFILE_LABEL_CHARS: usize = 40;
 
 pub struct Instance {
     pub id: i64,
@@ -25,8 +31,24 @@ pub struct Instance {
     pub disabled_tools: Json<Vec<String>>,
     /// A user's own definition. `None` means `server_id` names a catalog server.
     pub custom: Option<Json<CustomServer>>,
+    /// When set, multi-profile calls without `hub_profile` use this profile. `None` = ask.
+    pub fallback_profile_id: Option<i64>,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug)]
+pub struct Profile {
+    pub id: i64,
+    pub instance_id: i64,
+    pub label: String,
+    pub created_at: OffsetDateTime,
+}
+
+pub enum DeleteProfileResult {
+    Deleted,
+    NotFound,
+    LastProfile,
 }
 
 pub struct EnvEntry {
@@ -37,6 +59,20 @@ pub struct EnvEntry {
 pub struct EnvCiphertext {
     pub env_var: String,
     pub ciphertext: Vec<u8>,
+    pub format_version: i16,
+}
+
+/// Trims and validates a profile label: 1-40 characters, no control characters.
+pub fn normalize_profile_label(raw: &str) -> Result<String, &'static str> {
+    let label = raw.trim();
+    let len = label.chars().count();
+    if len == 0 || len > MAX_PROFILE_LABEL_CHARS {
+        return Err("profile name must be between 1 and 40 characters");
+    }
+    if label.chars().any(char::is_control) {
+        return Err("profile name must not contain control characters");
+    }
+    Ok(label.to_owned())
 }
 
 /// Checks `^[a-z0-9][a-z0-9-]{0,62}$`, which the database also enforces.
@@ -56,22 +92,34 @@ pub async fn create(
     server_id: &str,
     custom: Option<&CustomServer>,
 ) -> Result<Instance, ApiError> {
-    sqlx::query_as!(
+    let mut transaction = pool.begin().await?;
+    let instance = sqlx::query_as!(
         Instance,
         r#"INSERT INTO instances (user_id, slug, server_id, custom)
            VALUES ($1, $2, $3, $4)
            RETURNING id, user_id, slug, server_id, enabled, needs_attention,
                      disabled_tools AS "disabled_tools: Json<Vec<String>>",
-                  custom AS "custom?: Json<CustomServer>",
-                     created_at, updated_at"#,
+                     custom AS "custom?: Json<CustomServer>",
+                     fallback_profile_id, created_at, updated_at"#,
         user_id,
         slug,
         server_id,
         custom.map(Json) as _,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *transaction)
     .await
-    .map_err(|error| conflict_on_duplicate(error, SLUG_TAKEN))
+    .map_err(|error| conflict_on_duplicate(error, SLUG_TAKEN))?;
+
+    sqlx::query!(
+        "INSERT INTO instance_profiles (instance_id, label) VALUES ($1, $2)",
+        instance.id,
+        DEFAULT_PROFILE_LABEL,
+    )
+    .execute(&mut *transaction)
+    .await?;
+
+    transaction.commit().await?;
+    Ok(instance)
 }
 
 pub async fn count(pool: &PgPool, user_id: i64) -> Result<i64, sqlx::Error> {
@@ -89,7 +137,7 @@ pub async fn list(pool: &PgPool, user_id: i64) -> Result<Vec<Instance>, sqlx::Er
         r#"SELECT id, user_id, slug, server_id, enabled, needs_attention,
                   disabled_tools AS "disabled_tools: Json<Vec<String>>",
                   custom AS "custom?: Json<CustomServer>",
-                  created_at, updated_at
+                  fallback_profile_id, created_at, updated_at
            FROM instances WHERE user_id = $1 ORDER BY slug"#,
         user_id,
     )
@@ -103,7 +151,7 @@ pub async fn get(pool: &PgPool, user_id: i64, id: i64) -> Result<Option<Instance
         r#"SELECT id, user_id, slug, server_id, enabled, needs_attention,
                   disabled_tools AS "disabled_tools: Json<Vec<String>>",
                   custom AS "custom?: Json<CustomServer>",
-                  created_at, updated_at
+                  fallback_profile_id, created_at, updated_at
            FROM instances WHERE id = $1 AND user_id = $2"#,
         id,
         user_id,
@@ -122,7 +170,7 @@ pub async fn find_by_slug(
         r#"SELECT id, user_id, slug, server_id, enabled, needs_attention,
                   disabled_tools AS "disabled_tools: Json<Vec<String>>",
                   custom AS "custom?: Json<CustomServer>",
-                  created_at, updated_at
+                  fallback_profile_id, created_at, updated_at
            FROM instances WHERE user_id = $1 AND slug = $2"#,
         user_id,
         slug,
@@ -132,28 +180,36 @@ pub async fn find_by_slug(
 }
 
 /// Changes the given fields; `None` leaves a field as it is.
+/// For `fallback_profile_id`: `None` leaves it unchanged, `Some(None)` sets "ask",
+/// and `Some(Some(id))` sets that profile.
 pub async fn update(
     pool: &PgPool,
     user_id: i64,
     id: i64,
     slug: Option<&str>,
     disabled_tools: Option<&[String]>,
+    fallback_profile_id: Option<Option<i64>>,
 ) -> Result<Option<Instance>, ApiError> {
+    let update_fallback = fallback_profile_id.is_some();
+    let new_fallback = fallback_profile_id.flatten();
     sqlx::query_as!(
         Instance,
         r#"UPDATE instances
            SET slug = COALESCE($3, slug),
                disabled_tools = COALESCE($4, disabled_tools),
+               fallback_profile_id = CASE WHEN $5 THEN $6 ELSE fallback_profile_id END,
                updated_at = now()
            WHERE id = $1 AND user_id = $2
            RETURNING id, user_id, slug, server_id, enabled, needs_attention,
                      disabled_tools AS "disabled_tools: Json<Vec<String>>",
-                  custom AS "custom?: Json<CustomServer>",
-                     created_at, updated_at"#,
+                     custom AS "custom?: Json<CustomServer>",
+                     fallback_profile_id, created_at, updated_at"#,
         id,
         user_id,
         slug,
         disabled_tools.map(Json) as _,
+        update_fallback,
+        new_fallback,
     )
     .fetch_optional(pool)
     .await
@@ -325,36 +381,220 @@ pub async fn ids_of_server(pool: &PgPool, server_id: &str) -> Result<Vec<i64>, s
         .await
 }
 
+/// Profiles of an instance, oldest first (so the default profile comes first).
 /// The caller must have checked that the instance belongs to the user.
+pub async fn list_profiles(pool: &PgPool, instance_id: i64) -> Result<Vec<Profile>, sqlx::Error> {
+    sqlx::query_as!(
+        Profile,
+        "SELECT id, instance_id, label, created_at
+         FROM instance_profiles
+         WHERE instance_id = $1
+         ORDER BY id",
+        instance_id,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Looks up one profile, checking that its instance belongs to `user_id`.
+pub async fn get_profile(
+    pool: &PgPool,
+    user_id: i64,
+    instance_id: i64,
+    profile_id: i64,
+) -> Result<Option<Profile>, sqlx::Error> {
+    sqlx::query_as!(
+        Profile,
+        "SELECT p.id, p.instance_id, p.label, p.created_at
+         FROM instance_profiles p
+         JOIN instances i ON i.id = p.instance_id
+         WHERE p.id = $1 AND p.instance_id = $2 AND i.user_id = $3",
+        profile_id,
+        instance_id,
+        user_id,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Adds a profile to an owned instance, enforcing the per-instance cap atomically.
+pub async fn create_profile(
+    pool: &PgPool,
+    user_id: i64,
+    instance_id: i64,
+    label: &str,
+) -> Result<Profile, ApiError> {
+    let mut transaction = pool.begin().await?;
+    let owned = sqlx::query_scalar!(
+        "SELECT id FROM instances WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        instance_id,
+        user_id,
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
+    if owned.is_none() {
+        return Err(ApiError::NotFound);
+    }
+
+    let existing = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM instance_profiles WHERE instance_id = $1"#,
+        instance_id,
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if existing >= MAX_PROFILES_PER_INSTANCE {
+        return Err(ApiError::Conflict(format!(
+            "an instance can have at most {MAX_PROFILES_PER_INSTANCE} profiles"
+        )));
+    }
+
+    let profile = sqlx::query_as!(
+        Profile,
+        "INSERT INTO instance_profiles (instance_id, label)
+         VALUES ($1, $2)
+         RETURNING id, instance_id, label, created_at",
+        instance_id,
+        label,
+    )
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| conflict_on_duplicate(error, PROFILE_LABEL_TAKEN))?;
+
+    sqlx::query!(
+        "UPDATE instances SET updated_at = now() WHERE id = $1",
+        instance_id,
+    )
+    .execute(&mut *transaction)
+    .await?;
+
+    transaction.commit().await?;
+    Ok(profile)
+}
+
+pub async fn rename_profile(
+    pool: &PgPool,
+    user_id: i64,
+    instance_id: i64,
+    profile_id: i64,
+    label: &str,
+) -> Result<Option<Profile>, ApiError> {
+    let profile = sqlx::query_as!(
+        Profile,
+        "UPDATE instance_profiles p
+         SET label = $4
+         FROM instances i
+         WHERE p.id = $1 AND p.instance_id = $2 AND i.id = p.instance_id AND i.user_id = $3
+         RETURNING p.id, p.instance_id, p.label, p.created_at",
+        profile_id,
+        instance_id,
+        user_id,
+        label,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| conflict_on_duplicate(error, PROFILE_LABEL_TAKEN))?;
+    if profile.is_some() {
+        sqlx::query!(
+            "UPDATE instances SET updated_at = now() WHERE id = $1",
+            instance_id,
+        )
+        .execute(pool)
+        .await?;
+    }
+    Ok(profile)
+}
+
+/// Removes one profile. Refuses to remove the last remaining profile of an instance.
+pub async fn delete_profile(
+    pool: &PgPool,
+    user_id: i64,
+    instance_id: i64,
+    profile_id: i64,
+) -> Result<DeleteProfileResult, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let owned = sqlx::query_scalar!(
+        "SELECT id FROM instances WHERE id = $1 AND user_id = $2 FOR UPDATE",
+        instance_id,
+        user_id,
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
+    if owned.is_none() {
+        return Ok(DeleteProfileResult::NotFound);
+    }
+
+    let exists = sqlx::query_scalar!(
+        "SELECT id FROM instance_profiles WHERE id = $1 AND instance_id = $2",
+        profile_id,
+        instance_id,
+    )
+    .fetch_optional(&mut *transaction)
+    .await?;
+    if exists.is_none() {
+        return Ok(DeleteProfileResult::NotFound);
+    }
+
+    let total = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM instance_profiles WHERE instance_id = $1"#,
+        instance_id,
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if total <= 1 {
+        return Ok(DeleteProfileResult::LastProfile);
+    }
+
+    sqlx::query!(
+        "DELETE FROM instance_profiles WHERE id = $1 AND instance_id = $2",
+        profile_id,
+        instance_id,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    sqlx::query!(
+        "UPDATE instances SET updated_at = now() WHERE id = $1",
+        instance_id,
+    )
+    .execute(&mut *transaction)
+    .await?;
+
+    transaction.commit().await?;
+    Ok(DeleteProfileResult::Deleted)
+}
+
+/// The caller must have checked that the profile's instance belongs to the user.
 pub async fn set_env(
     pool: &PgPool,
-    instance_id: i64,
+    profile_id: i64,
     env_var: &str,
     ciphertext: &[u8],
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
-        "INSERT INTO instance_env (instance_id, env_var, ciphertext)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (instance_id, env_var)
-         DO UPDATE SET ciphertext = EXCLUDED.ciphertext, updated_at = now()",
-        instance_id,
+        "INSERT INTO instance_env (profile_id, env_var, ciphertext, format_version)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (profile_id, env_var)
+         DO UPDATE SET ciphertext = EXCLUDED.ciphertext,
+                       format_version = EXCLUDED.format_version,
+                       updated_at = now()",
+        profile_id,
         env_var,
         ciphertext,
+        crypto::ENV_FORMAT_V2,
     )
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// The caller must have checked that the instance belongs to the user.
+/// The caller must have checked that the profile's instance belongs to the user.
 pub async fn delete_env(
     pool: &PgPool,
-    instance_id: i64,
+    profile_id: i64,
     env_var: &str,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query!(
-        "DELETE FROM instance_env WHERE instance_id = $1 AND env_var = $2",
-        instance_id,
+        "DELETE FROM instance_env WHERE profile_id = $1 AND env_var = $2",
+        profile_id,
         env_var,
     )
     .execute(pool)
@@ -363,11 +603,11 @@ pub async fn delete_env(
 }
 
 /// Names and dates only: nothing the API returns ever touches a ciphertext.
-pub async fn list_env(pool: &PgPool, instance_id: i64) -> Result<Vec<EnvEntry>, sqlx::Error> {
+pub async fn list_env(pool: &PgPool, profile_id: i64) -> Result<Vec<EnvEntry>, sqlx::Error> {
     sqlx::query_as!(
         EnvEntry,
-        "SELECT env_var, updated_at FROM instance_env WHERE instance_id = $1 ORDER BY env_var",
-        instance_id,
+        "SELECT env_var, updated_at FROM instance_env WHERE profile_id = $1 ORDER BY env_var",
+        profile_id,
     )
     .fetch_all(pool)
     .await
@@ -375,12 +615,12 @@ pub async fn list_env(pool: &PgPool, instance_id: i64) -> Result<Vec<EnvEntry>, 
 
 pub async fn env_ciphertexts(
     pool: &PgPool,
-    instance_id: i64,
+    profile_id: i64,
 ) -> Result<Vec<EnvCiphertext>, sqlx::Error> {
     sqlx::query_as!(
         EnvCiphertext,
-        "SELECT env_var, ciphertext FROM instance_env WHERE instance_id = $1",
-        instance_id,
+        "SELECT env_var, ciphertext, format_version FROM instance_env WHERE profile_id = $1",
+        profile_id,
     )
     .fetch_all(pool)
     .await

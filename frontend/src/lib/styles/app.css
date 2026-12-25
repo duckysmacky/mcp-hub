@@ -45,6 +45,12 @@ dialog.cb-dialog::backdrop {
 	color: var(--text);
 }
 
+/* Allow segmented controls with several profiles to wrap cleanly at phone width. */
+.cb-seg {
+	flex-wrap: wrap;
+	max-width: 100%;
+}
+
 /* Cobalt raises its controls to touch size on phones, but not these two links. */
 @media (max-width: 639px) {
 	.cb-brand,

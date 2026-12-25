@@ -35,7 +35,7 @@ pub async fn post(
     let upstream = find_session_upstream(target, session_id)?;
     let in_flight = upstream.begin_request();
     let id = message.get("id").cloned();
-    let tool_list = tool_list_page(&message);
+    let tool_list = tool_list_page(target, &message);
     let response = forward(
         target,
         server,
@@ -82,7 +82,7 @@ async fn initialize(
     let already_running = target
         .state
         .supervisor
-        .upstream(target.instance.id)
+        .upstream(target.profile_id)
         .is_some();
     let started = target
         .state
@@ -90,6 +90,7 @@ async fn initialize(
         .ensure_upstream(StartUpstream {
             user_id: target.auth.user_id,
             instance_id: target.instance.id,
+            profile_id: target.profile_id,
             runtime: server.runtime,
             server: &resolved,
             args: &server.bin_args,
@@ -202,8 +203,11 @@ fn find_session_upstream(
     let upstream = target
         .state
         .supervisor
-        .upstream(target.instance.id)
-        .filter(|upstream| upstream.owner_user_id == target.auth.user_id)
+        .upstream(target.profile_id)
+        .filter(|upstream| {
+            upstream.owner_user_id == target.auth.user_id
+                && upstream.instance_id == target.instance.id
+        })
         .ok_or(McpError::NotFound)?;
     if !upstream.sessions.contains(session_id) {
         return Err(McpError::NotFound);
@@ -248,10 +252,16 @@ async fn header_values(
     let header_vars = http.header_vars();
     let dek = target.auth.dek()?;
     let mut values = Vec::new();
-    for row in db::instances::env_ciphertexts(&target.state.pool, target.instance.id).await? {
+    for row in db::instances::env_ciphertexts(&target.state.pool, target.profile_id).await? {
         if header_vars.contains(row.env_var.as_str()) {
-            let value =
-                crypto::decrypt_env(&dek, target.instance.id, &row.env_var, &row.ciphertext)?;
+            let value = crypto::decrypt_env(
+                &dek,
+                row.format_version,
+                target.instance.id,
+                target.profile_id,
+                &row.env_var,
+                &row.ciphertext,
+            )?;
             values.push((row.env_var, value));
         }
     }

@@ -37,7 +37,7 @@ backend/src/
 ├── crypto/            # DEK generation, wrap/unwrap, env value encrypt/decrypt, token hashing
 ├── auth/              # users, sign-up modes, password login and change, web sessions (cookie), extractors
 ├── oauth/             # authorization server: metadata, register (DCR), authorize, token, revoke
-├── mcp/               # /mcp/{slug} handlers (POST/GET/DELETE), protected resource metadata; stdio.rs, http.rs, remote.rs per backend, relay.rs shared by the last two
+├── mcp/               # /mcp/{slug} handlers (POST/GET/DELETE), protected resource metadata; stdio.rs, http.rs, remote.rs per backend, relay.rs shared by the last two, profiles.rs for 2+ profiles
 ├── connect/           # the hub as an OAuth client of remote servers: discovery, registration, login, refresh
 ├── outbound.rs        # HTTP clients for remote servers, with the address check inside the resolver
 ├── bridge/            # stdio <-> JSON-RPC session (BridgeSession), http-mode upstream, remote sessions, tool filter

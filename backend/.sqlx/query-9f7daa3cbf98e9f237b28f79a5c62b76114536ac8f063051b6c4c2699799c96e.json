@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instances\n         SET enabled = false, updated_at = now()\n         WHERE id = $1\n           AND NOT EXISTS (\n               SELECT 1\n               FROM instance_connections c\n               JOIN instance_profiles p ON p.id = c.profile_id\n               WHERE p.instance_id = $1\n           )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9f7daa3cbf98e9f237b28f79a5c62b76114536ac8f063051b6c4c2699799c96e"
+}

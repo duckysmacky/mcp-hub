@@ -107,7 +107,8 @@ Before calling a task done, run fmt, clippy, and tests for every domain you touc
 | **Catalog lock** | `catalog.lock`, committed next to the catalog: every enabled server's frozen dependency tree. The hub won't start without a matching one |
 | **Secret var** | An env var with `secret = true` (the default): write-only through the API. All values are encrypted either way |
 | **Template / catalog entry** | One `[[server]]` in the catalog |
-| **Instance** | A user's configured copy of a catalog server or of their own custom server: slug, encrypted env values, disabled tools, enabled flag |
+| **Instance** | A user's configured copy of a catalog server, custom server, or remote server: slug, profiles, fallback profile, disabled tools, enabled flag |
+| **Profile** | One named account on an instance (up to 10): label plus its own encrypted env values or OAuth connection. Invisible until a second profile is added |
 | **Custom server** | A server definition a user writes themselves, stored on their instance. Only on hubs with `allow_custom_servers` |
 | **Remote server** | A server the hub doesn't run: a URL and how to log in there. From the catalog, or by URL on hubs with `allow_custom_remotes` |
 | **Connection** | A user's OAuth login at a remote server, with the hub as the client. Tokens are encrypted under the user's DEK |

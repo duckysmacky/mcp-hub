@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM instance_env WHERE profile_id = $1 AND env_var = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "19ae2b1a05c3e662fcd46563c5040553a06a47e18b6161e2c2d505df290ccd01"
+}

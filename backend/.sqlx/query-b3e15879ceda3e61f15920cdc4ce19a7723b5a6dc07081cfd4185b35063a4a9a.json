@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id, slug, server_id, enabled, needs_attention,\n                  disabled_tools AS \"disabled_tools: Json<Vec<String>>\",\n                  custom AS \"custom?: Json<CustomServer>\",\n                  created_at, updated_at\n           FROM instances WHERE user_id = $1 ORDER BY slug",
+  "query": "SELECT id, user_id, slug, server_id, enabled, needs_attention,\n                  disabled_tools AS \"disabled_tools: Json<Vec<String>>\",\n                  custom AS \"custom?: Json<CustomServer>\",\n                  fallback_profile_id, created_at, updated_at\n           FROM instances WHERE user_id = $1 AND slug = $2",
   "describe": {
     "columns": [
       {
@@ -93,6 +93,17 @@
       },
       {
         "ordinal": 8,
+        "name": "fallback_profile_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "instances",
+            "name": "fallback_profile_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -116,7 +127,8 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
@@ -128,9 +140,10 @@
       true,
       false,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "d37cf0c583db86c9667794955dad8716a1a793b6a748eb0f78a64790e240d801"
+  "hash": "b3e15879ceda3e61f15920cdc4ce19a7723b5a6dc07081cfd4185b35063a4a9a"
 }

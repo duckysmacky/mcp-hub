@@ -83,17 +83,24 @@ export interface Connection {
 	connected_at: string | null;
 }
 
+export interface Profile {
+	id: number;
+	label: string;
+	env: EnvStatus[];
+	missing_required: string[];
+	/** Set only for a remote server with an OAuth login. */
+	connection: Connection | null;
+}
+
 export interface Instance extends ServerSource {
 	id: number;
 	slug: string;
 	server_id: string;
-	/** Set only for a remote server with an OAuth login. */
-	connection: Connection | null;
 	enabled: boolean;
 	needs_attention: string | null;
 	url: string;
-	env: EnvStatus[];
-	missing_required: string[];
+	profiles: Profile[];
+	fallback_profile_id: number | null;
 	disabled_tools: string[];
 	/** Set only on the owner's custom instance. */
 	custom: CustomServer | null;

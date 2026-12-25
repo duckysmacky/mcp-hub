@@ -3,6 +3,7 @@
 
 mod auth;
 mod http;
+mod profiles;
 mod relay;
 mod remote;
 mod stdio;
@@ -25,7 +26,7 @@ use crate::{
     bridge::{json_rpc_error, tools::ToolSummary},
     catalog::{Backend, LocalServer, ServerMode, ServerTemplate, install::ResolvedServer},
     crypto, db,
-    db::instances::Instance,
+    db::instances::{Instance, Profile},
     error::ApiError,
     net_guard,
     process::EnvValue,
@@ -151,19 +152,30 @@ fn required_session_id(headers: &HeaderMap) -> Result<&str, McpError> {
     }
 }
 
-/// The resolved target of a request. Only reachable through a valid token.
-struct Target<'a> {
+/// An authenticated `/mcp/{slug}` request with its instance and profiles loaded.
+struct Resolved<'a> {
     state: &'a AppState,
     auth: Authenticated,
     instance: Instance,
+    profiles: Vec<Profile>,
     template: Cow<'a, ServerTemplate>,
+}
+
+/// One profile targeted by a single-profile request or by a multi-profile sub-request.
+struct Target<'a> {
+    state: &'a AppState,
+    auth: &'a Authenticated,
+    instance: &'a Instance,
+    profile_id: i64,
+    template: Cow<'a, ServerTemplate>,
+    filter_tools: bool,
 }
 
 async fn resolve<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
     slug: &str,
-) -> Result<Target<'a>, McpError> {
+) -> Result<Resolved<'a>, McpError> {
     let auth = auth::authenticate(state, headers, slug).await?;
     // Bound by id as well as URL, so a recreated slug doesn't revive old tokens.
     let instance = db::instances::get(&state.pool, auth.user_id, auth.instance_id)
@@ -171,12 +183,30 @@ async fn resolve<'a>(
         .filter(|instance| instance.enabled && instance.slug == slug)
         .ok_or(McpError::NotFound)?;
     let template = state.template_for(&instance).ok_or(McpError::NotFound)?;
-    Ok(Target {
+    let profiles = db::instances::list_profiles(&state.pool, instance.id).await?;
+    if profiles.is_empty() {
+        return Err(McpError::NotFound);
+    }
+    Ok(Resolved {
         state,
         auth,
         instance,
+        profiles,
         template,
     })
+}
+
+impl<'a> Resolved<'a> {
+    fn single_target(&'a self) -> Target<'a> {
+        Target {
+            state: self.state,
+            auth: &self.auth,
+            instance: &self.instance,
+            profile_id: self.profiles[0].id,
+            template: Cow::Borrowed(self.template.as_ref()),
+            filter_tools: true,
+        }
+    }
 }
 
 impl Target<'_> {
@@ -199,15 +229,21 @@ impl Target<'_> {
         .await;
     }
 
-    /// Decrypts every value of this instance that the catalog still allows.
+    /// Decrypts every value of this profile that the catalog still allows.
     async fn decrypt_env(&self) -> Result<Vec<EnvValue>, McpError> {
         let dek = self.auth.dek()?;
-        let rows = db::instances::env_ciphertexts(&self.state.pool, self.instance.id).await?;
+        let rows = db::instances::env_ciphertexts(&self.state.pool, self.profile_id).await?;
         let mut values = Vec::with_capacity(rows.len());
         for row in rows {
             if self.template.env_spec(&row.env_var).is_some() {
-                let value =
-                    crypto::decrypt_env(&dek, self.instance.id, &row.env_var, &row.ciphertext)?;
+                let value = crypto::decrypt_env(
+                    &dek,
+                    row.format_version,
+                    self.instance.id,
+                    self.profile_id,
+                    &row.env_var,
+                    &row.ciphertext,
+                )?;
                 values.push((row.env_var, value));
             }
         }
@@ -258,8 +294,8 @@ impl Target<'_> {
 }
 
 /// Whether a request is `tools/list`, whose response gets filtered, and if so which page.
-fn tool_list_page(message: &Value) -> Option<ToolListPage> {
-    (message["method"] == "tools/list").then(|| ToolListPage {
+fn tool_list_page(target: &Target<'_>, message: &Value) -> Option<ToolListPage> {
+    (target.filter_tools && message["method"] == "tools/list").then(|| ToolListPage {
         is_later_page: message["params"]["cursor"].is_string(),
     })
 }
@@ -317,10 +353,21 @@ async fn handle_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, McpError> {
-    let target = resolve(&state, &headers, &slug).await?;
+    let resolved = resolve(&state, &headers, &slug).await?;
     let mut message: Value = serde_json::from_slice(&body)
         .map_err(|_| McpError::BadRequest("body must be valid JSON"))?;
     let kind = classify(&message)?;
+    tracing::info!(
+        user_id = resolved.auth.user_id,
+        instance_id = resolved.instance.id,
+        method = message["method"].as_str().unwrap_or("response"),
+        "mcp request"
+    );
+    if resolved.profiles.len() > 1 {
+        return profiles::post(&resolved, &headers, kind, message).await;
+    }
+
+    let target = resolved.single_target();
     if matches!(kind, Message::Initialize) {
         if headers.contains_key(SESSION_HEADER) {
             return Err(McpError::BadRequest(
@@ -332,12 +379,6 @@ async fn handle_post(
             crate::bridge::strip_client_capabilities(&mut message);
         }
     }
-    tracing::info!(
-        user_id = target.auth.user_id,
-        instance_id = target.instance.id,
-        method = message["method"].as_str().unwrap_or("response"),
-        "mcp request"
-    );
     if message["method"] == "tools/call" {
         let tool = message["params"]["name"].as_str().unwrap_or_default();
         let detail = Some(json!({ "tool": audit::bounded(tool) }));
@@ -376,7 +417,11 @@ async fn handle_get(
     Path(slug): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, McpError> {
-    let target = resolve(&state, &headers, &slug).await?;
+    let resolved = resolve(&state, &headers, &slug).await?;
+    if resolved.profiles.len() > 1 {
+        return Ok(profiles::get());
+    }
+    let target = resolved.single_target();
     match &target.template.backend {
         Backend::Remote(server) => remote::get(&target, server, &headers).await,
         Backend::Local(server) => match server.mode {
@@ -391,7 +436,11 @@ async fn handle_delete(
     Path(slug): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, McpError> {
-    let target = resolve(&state, &headers, &slug).await?;
+    let resolved = resolve(&state, &headers, &slug).await?;
+    if resolved.profiles.len() > 1 {
+        return profiles::delete(&resolved, &headers).await;
+    }
+    let target = resolved.single_target();
     match &target.template.backend {
         Backend::Remote(server) => remote::delete(&target, server, &headers).await,
         Backend::Local(server) => match server.mode {

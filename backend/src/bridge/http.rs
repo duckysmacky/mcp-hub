@@ -34,6 +34,7 @@ enum Readiness {
 pub struct UpstreamParams {
     pub owner_user_id: i64,
     pub instance_id: i64,
+    pub profile_id: i64,
     pub port: u16,
     pub path: String,
     pub command: Command,
@@ -46,6 +47,7 @@ pub struct UpstreamParams {
 pub struct UpstreamProcess {
     pub owner_user_id: i64,
     pub instance_id: i64,
+    pub profile_id: i64,
     pub port: u16,
     path: String,
     started_at: Instant,
@@ -63,6 +65,7 @@ impl UpstreamProcess {
         let UpstreamParams {
             owner_user_id,
             instance_id,
+            profile_id,
             port,
             path,
             mut command,
@@ -102,6 +105,7 @@ impl UpstreamProcess {
         Ok(Arc::new(Self {
             owner_user_id,
             instance_id,
+            profile_id,
             port,
             path,
             started_at: now,

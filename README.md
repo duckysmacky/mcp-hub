@@ -41,6 +41,7 @@ A self-hosted, multi-user gateway that turns MCP servers into remote endpoints y
     - [Remote servers by URL](#remote-servers-by-url)
   - [Using the hub](#using-the-hub)
     - [Creating an instance](#creating-an-instance)
+    - [Multiple profiles](#multiple-profiles)
     - [Connecting Claude](#connecting-claude)
     - [Connecting other agents](#connecting-other-agents)
   - [Security](#security)
@@ -70,9 +71,9 @@ It's built around a few ideas:
 
 ### Instances
 
-An **instance** is a user's configured copy of a server: a slug, their values, and a list of disabled tools. Each one gets its own URL at `/mcp/<slug>`. Slugs are unique per user, so several users can each have `/mcp/taiga`, and one user can have two instances of the same server under different slugs, for example for work and personal accounts.
+An **instance** is a user's configured copy of a server: a slug, one or more profiles holding credentials or logins, and a list of disabled tools. Each one gets its own URL at `/mcp/<slug>`. Slugs are unique per user, so several users can each have `/mcp/taiga`, and one user can either add several profiles to one instance or create separate instances under different slugs.
 
-From the instance page you can start, stop, and restart it, see its status, and turn individual tools off, so an agent never sees them.
+From the instance page you can start, stop, and restart it, manage its profiles, see its status, and turn individual tools off, so an agent never sees them.
 
 ### Catalog
 
@@ -494,6 +495,19 @@ This is separate from custom servers and much safer, since no code of theirs run
 4. Start it, and copy the connection URL from the instance page
 
 The instance page has a **Connect an app** section with these steps ready to copy, already filled in with your slug and URL.
+
+### Multiple profiles
+
+An instance can hold up to 10 **profiles** (accounts or workspaces of the same service) behind one `/mcp/<slug>` endpoint. Each profile has its own label and its own OAuth login or env values.
+
+With a single profile, the endpoint behaves unchanged. Once a second profile is added:
+
+- Every tool gains a `hub_profile` argument listing the profiles that expose that tool. The hub validates it, removes it, and forwards the call using that profile's credentials.
+- By default the agent must pass `hub_profile` on every call; you can pick a default profile on the instance page to make it optional.
+- **Only tools are exposed.** Resources, prompts, elicitation, sampling, roots, and server-to-client SSE streams are disabled when an instance has two or more profiles.
+- **Connected clients cover all profiles** on the instance, including profiles added later.
+- Local servers (`stdio` and `http`) run one process per active profile within the configured process limits.
+- Adding, removing, or renaming a profile, or changing the default profile, stops running sessions so connected clients re-initialize and reload the tool list.
 
 ### Connecting Claude
 
