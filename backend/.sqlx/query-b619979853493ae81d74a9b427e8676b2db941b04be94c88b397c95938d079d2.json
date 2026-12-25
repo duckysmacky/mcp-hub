@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, username, password_hash, kek_salt,\n                  kek_params AS \"kek_params: Json<KdfParams>\", wrapped_dek,\n                  disabled_at IS NOT NULL AS \"is_disabled!\"\n           FROM users WHERE id = $1",
+  "query": "SELECT id, username, password_hash, kek_salt,\n                  kek_params AS \"kek_params: Json<KdfParams>\", wrapped_dek,\n                  disabled_at IS NOT NULL AS \"is_disabled!\",\n                  is_admin\n           FROM users WHERE lower(username) = lower($1)",
   "describe": {
     "columns": [
       {
@@ -74,11 +74,22 @@
         "name": "is_disabled!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "is_admin",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "is_admin"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
@@ -88,8 +99,9 @@
       false,
       false,
       false,
-      null
+      null,
+      false
     ]
   },
-  "hash": "6708a8e1ea5a871cff8016f45e34b3ad92a689e13161e4310b6bed3b50272df2"
+  "hash": "b619979853493ae81d74a9b427e8676b2db941b04be94c88b397c95938d079d2"
 }

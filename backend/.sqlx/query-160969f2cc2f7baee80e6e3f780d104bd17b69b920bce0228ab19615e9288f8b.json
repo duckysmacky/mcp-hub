@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO invites (code_hash, note, expires_at)\n         VALUES ($1, $2, now() + make_interval(days => $3))\n         RETURNING id",
+  "query": "INSERT INTO invites (code_hash, note, expires_at, is_admin)\n         VALUES ($1, $2, now() + make_interval(days => $3), $4)\n         RETURNING id",
   "describe": {
     "columns": [
       {
@@ -19,12 +19,13 @@
       "Left": [
         "Bytea",
         "Text",
-        "Int4"
+        "Int4",
+        "Bool"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "f9c00e391eccce76ebf4aeb0d180948a0131d0f7c102b55ca60f2fab71dc7cc6"
+  "hash": "160969f2cc2f7baee80e6e3f780d104bd17b69b920bce0228ab19615e9288f8b"
 }

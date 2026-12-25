@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (username, password_hash, kek_salt, kek_params, wrapped_dek)\n         VALUES ($1, $2, $3, $4, ''::bytea)\n         RETURNING id",
+  "query": "INSERT INTO users (username, password_hash, kek_salt, kek_params, wrapped_dek, is_admin)\n         VALUES ($1, $2, $3, $4, ''::bytea, $5)\n         RETURNING id",
   "describe": {
     "columns": [
       {
@@ -20,12 +20,13 @@
         "Text",
         "Text",
         "Bytea",
-        "Jsonb"
+        "Jsonb",
+        "Bool"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "f7e4b21fcd31e9a598036e202743f904aac01ced806da6e503ac9d1c4ce19d10"
+  "hash": "cd4138efae11e9a5566881fcf1326f16f289cb41aa4e32e8edb456c38674756a"
 }

@@ -32,14 +32,15 @@ use tower_http::trace::TraceLayer;
 use app_state::AppState;
 
 pub fn build_router(state: AppState) -> Router {
-    let max_body_bytes = state.config.settings.limits.max_body_bytes;
+    let settings = state.settings();
+    let max_body_bytes = settings.limits.max_body_bytes;
     Router::new()
         .route("/health", get(health))
         .nest("/api", api::routes(state.clone()))
         .merge(oauth::routes(&state))
         .merge(api::connections::callback_route(&state))
         .merge(mcp::routes())
-        .merge(web::routes(&state.config.settings.paths.r#static))
+        .merge(web::routes(&settings.paths.r#static))
         .layer(DefaultBodyLimit::max(max_body_bytes))
         // Only the path: query strings can carry OAuth parameters.
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| {

@@ -245,7 +245,7 @@ pub async fn respond_tool_list(
 }
 
 fn max_bytes(target: &Target<'_>) -> usize {
-    target.state.config.settings.limits.max_line_bytes
+    target.state.settings().limits.max_line_bytes
 }
 
 /// `page` is set when the stream answers a `tools/list`, whose tools are worth remembering.

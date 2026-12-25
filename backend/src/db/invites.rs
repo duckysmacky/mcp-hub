@@ -4,9 +4,11 @@ use time::OffsetDateTime;
 pub struct Invite {
     pub id: i64,
     pub note: Option<String>,
+    pub is_admin: bool,
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
     pub used_at: Option<OffsetDateTime>,
+    pub used_by_username: Option<String>,
 }
 
 pub async fn create(
@@ -14,14 +16,16 @@ pub async fn create(
     code_hash: &[u8],
     note: Option<&str>,
     valid_days: u32,
+    is_admin: bool,
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar!(
-        "INSERT INTO invites (code_hash, note, expires_at)
-         VALUES ($1, $2, now() + make_interval(days => $3))
+        "INSERT INTO invites (code_hash, note, expires_at, is_admin)
+         VALUES ($1, $2, now() + make_interval(days => $3), $4)
          RETURNING id",
         code_hash,
         note,
         valid_days as i32,
+        is_admin,
     )
     .fetch_one(pool)
     .await
@@ -30,7 +34,12 @@ pub async fn create(
 pub async fn list(pool: &PgPool) -> Result<Vec<Invite>, sqlx::Error> {
     sqlx::query_as!(
         Invite,
-        "SELECT id, note, created_at, expires_at, used_at FROM invites ORDER BY id"
+        r#"SELECT invites.id, invites.note, invites.is_admin,
+                  invites.created_at, invites.expires_at, invites.used_at,
+                  users.username AS "used_by_username?"
+           FROM invites
+           LEFT JOIN users ON users.id = invites.used_by
+           ORDER BY invites.id"#
     )
     .fetch_all(pool)
     .await

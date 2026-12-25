@@ -27,15 +27,18 @@ use crate::{
 const BUCKET: &str = "remote_connect";
 
 pub fn routes(state: &AppState) -> Router<AppState> {
-    let limit = state.config.settings.rate_limits.remote_connect;
     Router::new()
         .route(
             "/remote/check",
-            state.limited(BUCKET, limit, post(check_remote)),
+            state.limited(BUCKET, |limits| limits.remote_connect, post(check_remote)),
         )
         .route(
             "/instances/{id}/connect",
-            state.limited(BUCKET, limit, post(connect_instance)),
+            state.limited(
+                BUCKET,
+                |limits| limits.remote_connect,
+                post(connect_instance),
+            ),
         )
         .route("/instances/{id}/connection", delete(disconnect_instance))
 }
@@ -43,8 +46,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
 /// Where login services send the browser back to. It changes state on a `GET`, which the
 /// single-use `state` parameter makes safe.
 pub fn callback_route(state: &AppState) -> Router<AppState> {
-    let limit = state.config.settings.rate_limits.remote_connect;
-    Router::new().route(CALLBACK_PATH, state.limited(BUCKET, limit, get(callback)))
+    Router::new().route(
+        CALLBACK_PATH,
+        state.limited(BUCKET, |limits| limits.remote_connect, get(callback)),
+    )
 }
 
 #[derive(Deserialize)]
@@ -61,7 +66,7 @@ struct CheckResponse {
 
 async fn check_remote(
     State(state): State<AppState>,
-    _session: CurrentSession,
+    session: CurrentSession,
     Json(request): Json<CheckRemote>,
 ) -> Result<Json<CheckResponse>, ApiError> {
     let custom = CustomServer::Remote(CustomRemote {
@@ -70,7 +75,7 @@ async fn check_remote(
         headers: BTreeMap::new(),
         env: Vec::new(),
     });
-    let template = check_custom(&state, &custom).await?;
+    let template = check_custom(&state, &session, &custom).await?;
     let server = template.remote().ok_or(ApiError::NotFound)?;
     // The user can still pick for themselves, so a server that's down isn't an error.
     let auth = connect::detect_auth(&state, server).await.unwrap_or(None);
@@ -89,7 +94,7 @@ async fn connect_instance(
     Query(query): Query<ProfileQuery>,
 ) -> Result<Json<ConnectResponse>, ApiError> {
     let instance = owned_instance(&state, &session, id).await?;
-    let template = template_of(&state, &instance)?;
+    let template = template_of(&state, &session, &instance)?;
     let server = template
         .remote()
         .filter(|server| server.auth == RemoteAuth::Oauth)
@@ -152,5 +157,5 @@ async fn finish(
     callback: Callback,
 ) -> Result<Finished, ApiError> {
     let dek = session.dek()?;
-    connect::finish(state, session.user_id, &dek, callback).await
+    connect::finish(state, session.user_id, session.is_admin, &dek, callback).await
 }

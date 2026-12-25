@@ -10,7 +10,7 @@ use reqwest::{
 use url::Url;
 
 use crate::{
-    config::NetworkSettings,
+    config::{NetworkSettings, SharedSettings},
     net_guard::{self, NetGuardError},
 };
 
@@ -21,7 +21,7 @@ const WEB_PORT: u16 = 443;
 const OTHER_PORT: u16 = 1;
 
 pub struct Outbound {
-    rules: Arc<NetworkSettings>,
+    settings: SharedSettings,
     /// For addresses the operator wrote in the catalog. Goes anywhere.
     unchecked: Client,
     checked_web: Client,
@@ -29,11 +29,10 @@ pub struct Outbound {
 }
 
 impl Outbound {
-    pub fn new(rules: &NetworkSettings) -> Self {
-        let rules = Arc::new(rules.clone());
+    pub fn new(settings: SharedSettings) -> Self {
         let checked = |port| {
             build(Client::builder().dns_resolver(Arc::new(CheckedResolver {
-                rules: rules.clone(),
+                settings: settings.clone(),
                 port,
             })))
         };
@@ -41,12 +40,18 @@ impl Outbound {
             unchecked: build(Client::builder()),
             checked_web: checked(WEB_PORT),
             checked_other: checked(OTHER_PORT),
-            rules,
+            settings,
         }
     }
 
+    pub fn from_network(rules: &NetworkSettings) -> Self {
+        let mut settings = crate::config::Settings::default();
+        settings.network = rules.clone();
+        Self::new(SharedSettings::new(settings))
+    }
+
     pub fn allows_http(&self) -> bool {
-        self.rules.allow_http_urls
+        self.settings.get().network.allow_http_urls
     }
 
     /// Starts a request. Everything but `trusted`'s own origin has to pass `net_guard`, on the
@@ -61,7 +66,8 @@ impl Outbound {
             return Ok(self.unchecked.request(method, url.clone()));
         }
         // An address in the URL never reaches a resolver, so it's checked here.
-        net_guard::check_without_resolving(url, &self.rules)?;
+        let settings = self.settings.get();
+        net_guard::check_without_resolving(url, &settings.network)?;
         let client = match url.port_or_known_default() {
             Some(80 | 443) => &self.checked_web,
             _ => &self.checked_other,
@@ -81,15 +87,16 @@ fn build(builder: reqwest::ClientBuilder) -> Client {
 }
 
 struct CheckedResolver {
-    rules: Arc<NetworkSettings>,
+    settings: SharedSettings,
     port: u16,
 }
 
 impl Resolve for CheckedResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let (rules, port) = (self.rules.clone(), self.port);
+        let (settings, port) = (self.settings.clone(), self.port);
         Box::pin(async move {
-            let addresses = net_guard::resolve_checked(name.as_str(), port, &rules).await?;
+            let live = settings.get();
+            let addresses = net_guard::resolve_checked(name.as_str(), port, &live.network).await?;
             // Port 0 lets the URL's own port apply.
             let addresses: Addrs = Box::new(
                 addresses
@@ -121,7 +128,7 @@ mod tests {
     #[tokio::test]
     async fn names_resolving_to_internal_addresses_are_never_connected_to() {
         let (listener, port) = listener().await;
-        let outbound = Outbound::new(&http_allowed());
+        let outbound = Outbound::from_network(&http_allowed());
         let url: Url = format!("http://localhost:{port}/").parse().unwrap();
 
         let sent = outbound.request(Method::GET, &url, None).unwrap().send();
@@ -132,7 +139,7 @@ mod tests {
 
     #[test]
     fn addresses_and_plain_http_are_refused_before_sending() {
-        let outbound = Outbound::new(&NetworkSettings::default());
+        let outbound = Outbound::from_network(&NetworkSettings::default());
         let refusal = |url: &str| {
             outbound
                 .request(Method::GET, &url.parse().unwrap(), None)
@@ -155,7 +162,7 @@ mod tests {
 
     #[test]
     fn only_the_trusted_origin_itself_skips_the_check() {
-        let outbound = Outbound::new(&NetworkSettings::default());
+        let outbound = Outbound::from_network(&NetworkSettings::default());
         let trusted: Url = "http://10.0.0.5:8000/mcp".parse().unwrap();
         let request =
             |url: &str| outbound.request(Method::GET, &url.parse().unwrap(), Some(&trusted));

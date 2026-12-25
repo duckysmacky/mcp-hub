@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE web_sessions AS session\n         SET last_seen_at = now(), expires_at = now() + make_interval(secs => $2)\n         FROM users\n         WHERE session.token_hash = $1\n           AND session.expires_at > now()\n           AND users.id = session.user_id\n         RETURNING session.id, session.user_id, users.username, session.wrapped_dek",
+  "query": "UPDATE web_sessions AS session\n         SET last_seen_at = now(), expires_at = now() + make_interval(secs => $2)\n         FROM users\n         WHERE session.token_hash = $1\n           AND session.expires_at > now()\n           AND users.id = session.user_id\n           AND users.disabled_at IS NULL\n         RETURNING session.id, session.user_id, users.username, users.is_admin, session.wrapped_dek",
   "describe": {
     "columns": [
       {
@@ -38,6 +38,17 @@
       },
       {
         "ordinal": 3,
+        "name": "is_admin",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "is_admin"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "wrapped_dek",
         "type_info": "Bytea",
         "origin": {
@@ -58,8 +69,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "e80e8d15d2fd9fbb3dab861d7cfefd9aa716b7650db5857f5e18dbf9a273f109"
+  "hash": "b446dc7300bdc1f68e420d468e2a1882d7fe044f2023881d668a6f98d75dc991"
 }

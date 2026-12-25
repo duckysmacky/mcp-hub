@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::{
     app_state::AppState,
     audit,
-    config::SignupMode,
+    config::{AdminSettings, Settings, SignupMode},
     crypto::{self, Dek, INVITE_CODE_PREFIX, KdfParams, Kek, Token, WrapKind},
     db,
     error::ApiError,
@@ -27,20 +27,22 @@ const MIN_PASSWORD_CHARS: usize = 8;
 const MAX_PASSWORD_BYTES: usize = 1024;
 
 pub fn routes(state: &AppState) -> Router<AppState> {
-    let limits = &state.config.settings.rate_limits;
     Router::new()
         .route("/config", get(config))
         .route(
             "/signup",
-            state.limited("signup", limits.signup, post(signup)),
+            state.limited("signup", |limits| limits.signup, post(signup)),
         )
-        .route("/login", state.limited("login", limits.login, post(login)))
+        .route(
+            "/login",
+            state.limited("login", |limits| limits.login, post(login)),
+        )
         .route("/logout", post(logout))
         .route(
             "/password",
             state.limited(
                 "password_change",
-                limits.password_change,
+                |limits| limits.password_change,
                 post(change_password),
             ),
         )
@@ -52,6 +54,7 @@ pub struct CurrentSession {
     pub id: i64,
     pub user_id: i64,
     pub username: String,
+    pub is_admin: bool,
     wrapped_dek: Vec<u8>,
     token: Token,
 }
@@ -81,7 +84,7 @@ impl FromRequestParts<AppState> for CurrentSession {
         let token = session_cookie(&headers)
             .and_then(|value| Token::parse("", value))
             .ok_or(ApiError::Unauthorized)?;
-        let ttl = state.config.settings.sessions.web_session_ttl_secs;
+        let ttl = state.settings().sessions.web_session_ttl_secs;
         let session = db::web_sessions::find_active(&state.pool, &token.hash(), ttl)
             .await?
             .ok_or(ApiError::Unauthorized)?;
@@ -89,9 +92,38 @@ impl FromRequestParts<AppState> for CurrentSession {
             id: session.id,
             user_id: session.user_id,
             username: session.username,
+            is_admin: session.is_admin,
             wrapped_dek: session.wrapped_dek,
             token,
         })
+    }
+}
+
+/// A logged-in admin user. Rejects unauthenticated requests with 401 and non-admins with 403.
+pub struct AdminSession(pub CurrentSession);
+
+impl AdminSession {
+    pub fn require(&self, allowed: bool, message: &'static str) -> Result<(), ApiError> {
+        if allowed {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden(message))
+        }
+    }
+}
+
+impl FromRequestParts<AppState> for AdminSession {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let session = CurrentSession::from_request_parts(parts, state).await?;
+        if !session.is_admin {
+            return Err(ApiError::Forbidden("admin access is required"));
+        }
+        Ok(Self(session))
     }
 }
 
@@ -107,12 +139,16 @@ fn session_cookie(headers: &HeaderMap) -> Option<&str> {
 #[derive(Serialize)]
 struct AuthConfig {
     signup: SignupMode,
+    needs_setup: bool,
 }
 
-async fn config(State(state): State<AppState>) -> Json<AuthConfig> {
-    Json(AuthConfig {
-        signup: state.config.settings.server.signup,
-    })
+async fn config(State(state): State<AppState>) -> Result<Json<AuthConfig>, ApiError> {
+    let settings = state.settings();
+    let needs_setup = settings.admin.first_user_setup && db::users::is_empty(&state.pool).await?;
+    Ok(Json(AuthConfig {
+        signup: settings.server.signup,
+        needs_setup,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -128,10 +164,53 @@ struct SignupRequest {
     invite_code: Option<Zeroizing<String>>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub struct AdminCapabilities {
+    pub allow_custom_servers: bool,
+    pub manage_users: bool,
+    pub manage_admins: bool,
+    pub manage_config: bool,
+    pub manage_catalog: bool,
+}
+
+impl AdminCapabilities {
+    pub fn for_user(is_admin: bool, admin: &AdminSettings) -> Self {
+        if !is_admin {
+            return Self {
+                allow_custom_servers: false,
+                manage_users: false,
+                manage_admins: false,
+                manage_config: false,
+                manage_catalog: false,
+            };
+        }
+        Self {
+            allow_custom_servers: admin.allow_custom_servers,
+            manage_users: admin.manage_users,
+            manage_admins: admin.manage_admins,
+            manage_config: admin.manage_config,
+            manage_catalog: admin.manage_catalog,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct UserResponse {
     id: i64,
     username: String,
+    is_admin: bool,
+    admin_capabilities: AdminCapabilities,
+}
+
+impl UserResponse {
+    fn from_user(id: i64, username: String, is_admin: bool, settings: &Settings) -> Self {
+        Self {
+            id,
+            username,
+            is_admin,
+            admin_capabilities: AdminCapabilities::for_user(is_admin, &settings.admin),
+        }
+    }
 }
 
 fn validate_new_credentials(username: &str, password: &str) -> Result<(), ApiError> {
@@ -159,13 +238,34 @@ fn validate_new_password(password: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Checks that the request may create an account. Returns the invite to claim, if any.
+struct SignupAuthorization {
+    invite_hash: Option<Vec<u8>>,
+    first_user_setup: bool,
+    require_first_user: bool,
+}
+
+/// Checks that the request may create an account. Returns the invite to claim, if any,
+/// and whether this request is relying on empty-DB initial admin setup.
 async fn check_signup_allowed(
     state: &AppState,
+    settings: &Settings,
     invite_code: Option<&str>,
-) -> Result<Option<Vec<u8>>, ApiError> {
-    match state.config.settings.server.signup {
-        SignupMode::Enabled => Ok(None),
+) -> Result<SignupAuthorization, ApiError> {
+    let first_user_setup = settings.admin.first_user_setup;
+    let is_empty = first_user_setup && db::users::is_empty(&state.pool).await?;
+    if is_empty {
+        return Ok(SignupAuthorization {
+            invite_hash: None,
+            first_user_setup: true,
+            require_first_user: settings.server.signup != SignupMode::Enabled,
+        });
+    }
+    match settings.server.signup {
+        SignupMode::Enabled => Ok(SignupAuthorization {
+            invite_hash: None,
+            first_user_setup,
+            require_first_user: false,
+        }),
         SignupMode::Disabled => Err(ApiError::Forbidden("sign-up is disabled")),
         SignupMode::InviteOnly => {
             let hash = invite_code
@@ -175,7 +275,11 @@ async fn check_signup_allowed(
             if !db::invites::is_usable(&state.pool, &hash).await? {
                 return Err(ApiError::Forbidden(db::users::INVALID_INVITE));
             }
-            Ok(Some(hash))
+            Ok(SignupAuthorization {
+                invite_hash: Some(hash),
+                first_user_setup: false,
+                require_first_user: false,
+            })
         }
     }
 }
@@ -184,11 +288,12 @@ async fn signup(
     State(state): State<AppState>,
     Json(credentials): Json<SignupRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let settings = state.settings();
     let invite_code = credentials.invite_code.as_ref().map(|code| code.as_str());
-    let invite_hash = check_signup_allowed(&state, invite_code).await?;
+    let auth = check_signup_allowed(&state, &settings, invite_code).await?;
     validate_new_credentials(&credentials.username, &credentials.password)?;
 
-    let params = state.config.settings.password_kdf.params();
+    let params = settings.password_kdf.params();
     let kek_salt = crypto::generate_salt();
     let hash_slot = state.password_hash_slot().await;
     let (password_hash, kek) =
@@ -196,24 +301,28 @@ async fn signup(
     drop(hash_slot);
 
     let dek = Dek::generate();
-    let id = db::users::create(
+    let created = db::users::create(
         &state.pool,
         db::users::NewUser {
             username: &credentials.username,
             password_hash: &password_hash,
             kek_salt: &kek_salt,
             kek_params: params,
-            invite_hash: invite_hash.as_deref(),
+            invite_hash: auth.invite_hash.as_deref(),
+            first_user_setup: auth.first_user_setup,
+            require_first_user: auth.require_first_user,
         },
         |user_id| crypto::wrap_dek(&kek, &dek, WrapKind::Password, user_id, user_id),
     )
     .await?;
 
-    audit::record(&state.pool, Some(id), None, "signup", None).await;
-    let user = UserResponse {
-        id,
-        username: credentials.username,
-    };
+    audit::record(&state.pool, Some(created.id), None, "signup", None).await;
+    let user = UserResponse::from_user(
+        created.id,
+        credentials.username,
+        created.is_admin,
+        &settings,
+    );
     Ok((StatusCode::CREATED, Json(user)))
 }
 
@@ -224,15 +333,16 @@ async fn login(
     if credentials.password.len() > MAX_PASSWORD_BYTES {
         return Err(ApiError::InvalidCredentials);
     }
+    let settings = state.settings();
     state.rate_limiter.check(
         "login_username",
         &credentials.username.to_lowercase(),
-        state.config.settings.rate_limits.login_per_username,
+        settings.rate_limits.login_per_username,
     )?;
     let _hash_slot = state.password_hash_slot().await;
     let Some(user) = db::users::find_by_username(&state.pool, &credentials.username).await? else {
         // Spend the same time as a real check, so usernames can't be probed by timing.
-        let params = state.config.settings.password_kdf.params();
+        let params = settings.password_kdf.params();
         spawn_blocking(move || crypto::hash_password(&credentials.password, params)).await??;
         // No username in the detail: people type their password there by mistake.
         audit::record(&state.pool, None, None, "login_failed", None).await;
@@ -260,7 +370,7 @@ async fn login(
 
     let token = Token::generate();
     let session_kek = token.kek(WrapKind::WebSession)?;
-    let ttl = state.config.settings.sessions.web_session_ttl_secs;
+    let ttl = settings.sessions.web_session_ttl_secs;
     db::web_sessions::create(&state.pool, user.id, &token.hash(), ttl, |session_id| {
         crypto::wrap_dek(
             &session_kek,
@@ -274,10 +384,7 @@ async fn login(
 
     audit::record(&state.pool, Some(user.id), None, "login", None).await;
     let cookie = session_cookie_header(&state, &token.encode(""), ttl);
-    let body = UserResponse {
-        id: user.id,
-        username: user.username,
-    };
+    let body = UserResponse::from_user(user.id, user.username, user.is_admin, &settings);
     Ok(([(header::SET_COOKIE, cookie)], Json(body)))
 }
 
@@ -358,7 +465,7 @@ async fn change_password(
         Err(error) => return Err(error),
     };
 
-    let params = state.config.settings.password_kdf.params();
+    let params = state.settings().password_kdf.params();
     let kek_salt = crypto::generate_salt();
     let (password_hash, kek) =
         hash_new_password(request.new_password, kek_salt.clone(), params).await?;
@@ -400,9 +507,12 @@ async fn logout(
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]))
 }
 
-async fn me(session: CurrentSession) -> Json<UserResponse> {
-    Json(UserResponse {
-        id: session.user_id,
-        username: session.username,
-    })
+async fn me(State(state): State<AppState>, session: CurrentSession) -> Json<UserResponse> {
+    let settings = state.settings();
+    Json(UserResponse::from_user(
+        session.user_id,
+        session.username,
+        session.is_admin,
+        &settings,
+    ))
 }

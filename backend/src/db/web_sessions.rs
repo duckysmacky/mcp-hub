@@ -6,6 +6,7 @@ pub struct ActiveSession {
     pub id: i64,
     pub user_id: i64,
     pub username: String,
+    pub is_admin: bool,
     pub wrapped_dek: Vec<u8>,
 }
 
@@ -54,7 +55,8 @@ pub async fn find_active(
          WHERE session.token_hash = $1
            AND session.expires_at > now()
            AND users.id = session.user_id
-         RETURNING session.id, session.user_id, users.username, session.wrapped_dek",
+           AND users.disabled_at IS NULL
+         RETURNING session.id, session.user_id, users.username, users.is_admin, session.wrapped_dek",
         token_hash,
         ttl_secs as f64,
     )

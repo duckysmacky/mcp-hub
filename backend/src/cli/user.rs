@@ -17,6 +17,10 @@ use crate::{
 pub enum UserCommand {
     /// List all users
     List,
+    /// Grant admin privileges to a user
+    Promote { username: String },
+    /// Revoke admin privileges from a user
+    Demote { username: String },
     /// Log a user out everywhere and revoke their grants
     Disable { username: String },
     /// Let a disabled user log in again
@@ -38,17 +42,26 @@ pub(super) async fn run(
     match command {
         UserCommand::List => {
             for user in db::users::list(pool).await? {
+                let role = if user.is_admin { "admin" } else { "user" };
                 let status = match user.disabled_at {
                     Some(at) => format!("disabled {}", format_time(at)),
                     None => "active".to_owned(),
                 };
                 println!(
-                    "{}\t{}\tcreated {}\t{status}",
+                    "{}\t{}\t{role}\tcreated {}\t{status}",
                     user.id,
                     user.username,
                     format_time(user.created_at)
                 );
             }
+        }
+        UserCommand::Promote { username } => {
+            promote_user(pool, &username).await?;
+            println!("{username} is now an admin");
+        }
+        UserCommand::Demote { username } => {
+            demote_user(pool, &username, config).await?;
+            println!("{username} is no longer an admin");
         }
         UserCommand::Disable { username } => {
             disable_user(pool, &username).await?;
@@ -88,6 +101,36 @@ async fn find_user_id(pool: &PgPool, username: &str) -> anyhow::Result<i64> {
         .await?
         .with_context(|| format!("no user named {username}"))?;
     Ok(user.id)
+}
+
+pub async fn promote_user(pool: &PgPool, username: &str) -> anyhow::Result<()> {
+    let user_id = find_user_id(pool, username).await?;
+    db::users::set_admin(pool, user_id, true, false)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    audit::record(pool, Some(user_id), None, "user_promoted", None).await;
+    Ok(())
+}
+
+pub async fn demote_user(pool: &PgPool, username: &str, config: &Config) -> anyhow::Result<()> {
+    let user_id = find_user_id(pool, username).await?;
+    db::users::set_admin(pool, user_id, false, false)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    db::instances::sync_custom_servers(
+        pool,
+        config.settings.catalog.allow_custom_servers,
+        config.settings.catalog.allow_custom_remotes,
+        config.settings.admin.allow_custom_servers,
+    )
+    .await?;
+    audit::record(pool, Some(user_id), None, "user_demoted", None).await;
+    if !config.settings.catalog.allow_custom_servers
+        || !config.settings.catalog.allow_custom_remotes
+    {
+        notify_stop(pool, &format!("user:{user_id}")).await?;
+    }
+    Ok(())
 }
 
 pub async fn disable_user(pool: &PgPool, username: &str) -> anyhow::Result<()> {

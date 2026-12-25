@@ -8,8 +8,7 @@ mod relay;
 mod remote;
 mod stdio;
 
-use std::{borrow::Cow, time::Duration};
-
+use std::time::Duration;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -158,7 +157,7 @@ struct Resolved<'a> {
     auth: Authenticated,
     instance: Instance,
     profiles: Vec<Profile>,
-    template: Cow<'a, ServerTemplate>,
+    template: ServerTemplate,
 }
 
 /// One profile targeted by a single-profile request or by a multi-profile sub-request.
@@ -167,7 +166,7 @@ struct Target<'a> {
     auth: &'a Authenticated,
     instance: &'a Instance,
     profile_id: i64,
-    template: Cow<'a, ServerTemplate>,
+    template: &'a ServerTemplate,
     filter_tools: bool,
 }
 
@@ -182,7 +181,9 @@ async fn resolve<'a>(
         .await?
         .filter(|instance| instance.enabled && instance.slug == slug)
         .ok_or(McpError::NotFound)?;
-    let template = state.template_for(&instance).ok_or(McpError::NotFound)?;
+    let template = state
+        .template_for(&instance, auth.is_admin)
+        .ok_or(McpError::NotFound)?;
     let profiles = db::instances::list_profiles(&state.pool, instance.id).await?;
     if profiles.is_empty() {
         return Err(McpError::NotFound);
@@ -203,7 +204,7 @@ impl<'a> Resolved<'a> {
             auth: &self.auth,
             instance: &self.instance,
             profile_id: self.profiles[0].id,
-            template: Cow::Borrowed(self.template.as_ref()),
+            template: &self.template,
             filter_tools: true,
         }
     }
@@ -211,11 +212,11 @@ impl<'a> Resolved<'a> {
 
 impl Target<'_> {
     fn initialize_timeout(&self) -> Duration {
-        Duration::from_secs(self.state.config.settings.limits.initialize_timeout_secs)
+        Duration::from_secs(self.state.settings().limits.initialize_timeout_secs)
     }
 
     fn request_timeout(&self) -> Duration {
-        Duration::from_secs(self.state.config.settings.limits.request_timeout_secs)
+        Duration::from_secs(self.state.settings().limits.request_timeout_secs)
     }
 
     async fn audit(&self, event: &str, detail: Option<Value>) {
@@ -267,8 +268,9 @@ impl Target<'_> {
     /// since they were saved.
     async fn check_values(&self, values: &[EnvValue]) -> Result<(), String> {
         self.check_required(values)?;
+        let settings = self.state.settings();
         for (name, value) in values {
-            net_guard::check_env_value(value, &self.state.config.settings.network)
+            net_guard::check_env_value(value, &settings.network)
                 .await
                 .map_err(|error| format!("{name} was rejected: {error}"))?;
         }
@@ -286,6 +288,7 @@ impl Target<'_> {
                 .map_err(|error| error.to_string());
         }
         self.state
+            .catalog_state()
             .bin_scripts
             .get(&server.id)
             .cloned()

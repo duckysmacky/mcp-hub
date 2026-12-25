@@ -145,7 +145,7 @@ async fn approve(
             redirect_uri: &pending.redirect_uri,
             code_challenge: &pending.code_challenge,
             resource: &pending.resource,
-            ttl_secs: state.config.settings.oauth.auth_code_ttl_secs,
+            ttl_secs: state.settings().oauth.auth_code_ttl_secs,
         },
         |code_id| {
             crypto::wrap_dek(

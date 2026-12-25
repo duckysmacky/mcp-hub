@@ -141,6 +141,10 @@ impl CatalogLock {
     pub fn insert(&mut self, server_id: String, locked: LockedServer) {
         self.server.insert(server_id, locked);
     }
+
+    pub fn remove(&mut self, server_id: &str) -> Option<LockedServer> {
+        self.server.remove(server_id)
+    }
 }
 
 #[cfg(test)]

@@ -1,9 +1,6 @@
 //! Instance management. Env values are write-only: no response ever contains one.
 
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet},
-};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::{
     Json, Router,
@@ -113,7 +110,8 @@ async fn list_catalog(
     State(state): State<AppState>,
     _session: CurrentSession,
 ) -> Json<Vec<CatalogServer>> {
-    let servers = state
+    let catalog_state = state.catalog_state();
+    let servers = catalog_state
         .catalog
         .servers()
         .filter(|server| server.enabled)
@@ -134,11 +132,11 @@ struct CatalogSettingsResponse {
 
 async fn catalog_settings(
     State(state): State<AppState>,
-    _session: CurrentSession,
+    session: CurrentSession,
 ) -> Json<CatalogSettingsResponse> {
     Json(CatalogSettingsResponse {
-        custom_servers: state.config.settings.catalog.allow_custom_servers,
-        custom_remotes: state.config.settings.catalog.allow_custom_remotes,
+        custom_servers: state.can_use_custom_servers(session.is_admin),
+        custom_remotes: state.can_use_custom_remotes(session.is_admin),
     })
 }
 
@@ -313,8 +311,8 @@ async fn describe(
     session: &CurrentSession,
     instance: Instance,
 ) -> Result<InstanceResponse, ApiError> {
-    let template = state.template_for(&instance);
-    let template = template.as_deref();
+    let template = state.template_for(&instance, session.is_admin);
+    let template = template.as_ref();
     let raw_profiles = db::instances::list_profiles(&state.pool, instance.id).await?;
     let mut profiles = Vec::with_capacity(raw_profiles.len());
     for profile in raw_profiles {
@@ -381,16 +379,19 @@ pub(super) async fn owned_instance(
         .ok_or(ApiError::NotFound)
 }
 
-pub(super) fn template_of<'a>(
-    state: &'a AppState,
+pub(super) fn template_of(
+    state: &AppState,
+    session: &CurrentSession,
     instance: &Instance,
-) -> Result<Cow<'a, ServerTemplate>, ApiError> {
-    let template = state.template_for(instance).ok_or_else(|| {
-        ApiError::Conflict(match &instance.custom {
-            Some(custom) => custom_off(&custom.0).to_owned(),
-            None => "this server was removed from the catalog".to_owned(),
-        })
-    })?;
+) -> Result<ServerTemplate, ApiError> {
+    let template = state
+        .template_for(instance, session.is_admin)
+        .ok_or_else(|| {
+            ApiError::Conflict(match &instance.custom {
+                Some(custom) => custom_off(&custom.0).to_owned(),
+                None => "this server was removed from the catalog".to_owned(),
+            })
+        })?;
     if !template.enabled {
         return Err(ApiError::Conflict(
             "the operator has turned this server off".to_owned(),
@@ -439,12 +440,13 @@ fn custom_off(custom: &CustomServer) -> &'static str {
     }
 }
 
-/// Checks a definition sent by a user, and that this hub accepts its kind at all.
+/// Checks a definition sent by a user, and that this hub accepts its kind for this user.
 pub(super) async fn check_custom(
     state: &AppState,
+    session: &CurrentSession,
     custom: &CustomServer,
 ) -> Result<ServerTemplate, ApiError> {
-    if !state.allows_custom(custom) {
+    if !state.allows_custom(custom, session.is_admin) {
         return Err(ApiError::BadRequest(custom_off(custom).to_owned()));
     }
     custom.validate().map_err(ApiError::BadRequest)?;
@@ -455,7 +457,7 @@ pub(super) async fn check_custom(
                 "the URL points at this hub".to_owned(),
             ));
         }
-        net_guard::check_url(&remote.url, &state.config.settings.network)
+        net_guard::check_url(&remote.url, &state.settings().network)
             .await
             .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     }
@@ -494,18 +496,24 @@ async fn create_instance(
     Json(request): Json<CreateInstance>,
 ) -> Result<(StatusCode, Json<InstanceResponse>), ApiError> {
     validate_slug(&request.slug)?;
+    let catalog_state = state.catalog_state();
     let server_id = match (&request.server_id, &request.custom) {
-        (Some(id), None) if state.catalog.get(id).is_some_and(|server| server.enabled) => {
+        (Some(id), None)
+            if catalog_state
+                .catalog
+                .get(id)
+                .is_some_and(|server| server.enabled) =>
+        {
             id.as_str()
         }
         (None, Some(custom)) => {
-            check_custom(&state, custom).await?;
+            check_custom(&state, &session, custom).await?;
             CUSTOM_SERVER_ID
         }
         _ => return Err(ApiError::BadRequest("unknown server".to_owned())),
     };
     // ponytail: two concurrent creates can pass this together. It bounds abuse, not exactly.
-    let max_instances = state.config.settings.limits.max_instances_per_user;
+    let max_instances = state.settings().limits.max_instances_per_user;
     if db::instances::count(&state.pool, session.user_id).await? >= max_instances {
         return Err(ApiError::Conflict(format!(
             "you can have at most {max_instances} instances"
@@ -634,7 +642,7 @@ async fn create_profile(
     let label =
         normalize_profile_label(&request.label).map_err(|msg| ApiError::BadRequest(msg.into()))?;
     let instance = owned_instance(&state, &session, id).await?;
-    let template = state.template_for(&instance);
+    let template = state.template_for(&instance, session.is_admin);
     let profile = db::instances::create_profile(&state.pool, session.user_id, id, &label).await?;
     state.supervisor.stop_instance(id);
     audit::record(
@@ -645,7 +653,7 @@ async fn create_profile(
         Some(json!({ "profile_id": profile.id, "label": profile.label })),
     )
     .await;
-    let described = describe_profile(&state, &session, id, profile, template.as_deref()).await?;
+    let described = describe_profile(&state, &session, id, profile, template.as_ref()).await?;
     Ok((StatusCode::CREATED, Json(described)))
 }
 
@@ -658,7 +666,7 @@ async fn rename_profile(
     let label =
         normalize_profile_label(&request.label).map_err(|msg| ApiError::BadRequest(msg.into()))?;
     let instance = owned_instance(&state, &session, id).await?;
-    let template = state.template_for(&instance);
+    let template = state.template_for(&instance, session.is_admin);
     let profile =
         db::instances::rename_profile(&state.pool, session.user_id, id, profile_id, &label)
             .await?
@@ -672,7 +680,7 @@ async fn rename_profile(
         Some(json!({ "profile_id": profile.id, "label": profile.label })),
     )
     .await;
-    let described = describe_profile(&state, &session, id, profile, template.as_deref()).await?;
+    let described = describe_profile(&state, &session, id, profile, template.as_ref()).await?;
     Ok(Json(described))
 }
 
@@ -722,7 +730,7 @@ async fn update_custom(
             "a remote server's address can't be changed; add it again instead".to_owned(),
         ));
     };
-    check_custom(state, custom).await?;
+    check_custom(state, session, custom).await?;
     state.supervisor.stop_instance(id);
     if current.runtime != new.runtime || current.package != new.package {
         install_definition(state, custom, id).await?;
@@ -748,7 +756,8 @@ async fn delete_instance(
         return Err(ApiError::NotFound);
     }
     state.supervisor.forget_instance(id);
-    if let Err(error) = install::remove_custom(id, &state.config.settings).await {
+    let settings = state.settings();
+    if let Err(error) = install::remove_custom(id, &settings).await {
         tracing::warn!(%error, instance_id = id, "could not remove a custom server's files");
     }
     let detail = json!({ "instance_id": id });
@@ -777,7 +786,7 @@ async fn set_env_value(
     Json(request): Json<SetEnvValue>,
 ) -> Result<StatusCode, ApiError> {
     let instance = owned_instance(&state, &session, id).await?;
-    let template = template_of(&state, &instance)?;
+    let template = template_of(&state, &session, &instance)?;
     let profile = resolve_profile(&state, &session, id, query.profile).await?;
     let spec = template.env_spec(&var).ok_or_else(|| {
         ApiError::BadRequest("this server doesn't allow that variable".to_owned())
@@ -801,7 +810,7 @@ async fn set_env_value(
             conflict.env_var
         )));
     }
-    net_guard::check_env_value(&request.value, &state.config.settings.network)
+    net_guard::check_env_value(&request.value, &state.settings().network)
         .await
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
 
@@ -847,7 +856,7 @@ async fn start_instance(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let instance = owned_instance(&state, &session, id).await?;
-    let template = template_of(&state, &instance)?;
+    let template = template_of(&state, &session, &instance)?;
     let uses_oauth = template
         .remote()
         .is_some_and(|server| server.auth == RemoteAuth::Oauth);
@@ -935,8 +944,8 @@ async fn instance_status(
 ) -> Result<Json<StatusResponse>, ApiError> {
     let instance = owned_instance(&state, &session, id).await?;
     let status = state.supervisor.instance_status(id);
-    let template = state.template_for(&instance);
-    let template = template.as_deref();
+    let template = state.template_for(&instance, session.is_admin);
+    let template = template.as_ref();
     let needs_reconnect = match template
         .and_then(|server| server.remote())
         .filter(|server| server.auth == RemoteAuth::Oauth)

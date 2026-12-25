@@ -255,7 +255,8 @@ async fn issue_pair(
     dek: &Dek,
     context: IssueContext,
 ) -> Result<TokenResponse, TokenError> {
-    let settings = &state.config.settings.oauth;
+    let live_settings = state.settings();
+    let settings = &live_settings.oauth;
     let (access, refresh) = (Token::generate(), Token::generate());
 
     for (token, kind_name, kind, ttl_secs) in [

@@ -220,6 +220,7 @@ pub enum Finished {
 pub async fn finish(
     state: &AppState,
     user_id: i64,
+    is_admin: bool,
     dek: &Dek,
     callback: Callback,
 ) -> Result<Finished, ApiError> {
@@ -265,9 +266,9 @@ pub async fn finish(
     let Some(instance) = db::instances::get(&state.pool, user_id, instance_id).await? else {
         return Ok(Finished::Unknown);
     };
-    let template = state.template_for(&instance);
+    let template = state.template_for(&instance, is_admin);
     let Some(server) = template
-        .as_deref()
+        .as_ref()
         .and_then(|template| template.remote())
         .filter(|server| {
             server.auth == RemoteAuth::Oauth && server.url.as_str() == attempt.server_url

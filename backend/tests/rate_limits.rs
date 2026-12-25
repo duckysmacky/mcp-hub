@@ -244,12 +244,15 @@ async fn password_hashing_is_bounded_without_failing_requests(pool: PgPool) {
     let mut settings = Settings::default();
     settings.limits.max_concurrent_password_hashes = 1;
     let config = config_at(settings, LOCAL_URL, true);
+    let shared = mcp_hub::config::SharedSettings::new(config.settings.clone());
     let state = AppState::new(
         Arc::clone(&config),
+        shared.clone(),
         pool,
         Catalog::parse("").unwrap(),
         Default::default(),
-        Supervisor::new(config),
+        mcp_hub::catalog::lock::CatalogLock::default(),
+        Supervisor::new(shared),
     );
     let slot = state.password_hash_slot().await;
     let waiter = tokio::time::timeout(

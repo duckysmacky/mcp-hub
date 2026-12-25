@@ -5,6 +5,8 @@ use std::time::Duration;
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::SharedSettings;
+
 const INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Removes expired rows. Some outlive their expiry on purpose:
@@ -57,14 +59,15 @@ pub async fn run_once(pool: &PgPool, audit_retention_days: u32) -> Result<(), sq
 }
 
 /// Runs the cleanup every hour until `shutdown` fires.
-pub fn spawn(pool: PgPool, audit_retention_days: u32, shutdown: CancellationToken) {
+pub fn spawn(pool: PgPool, settings: SharedSettings, shutdown: CancellationToken) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(INTERVAL);
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => return,
                 _ = interval.tick() => {
-                    if let Err(error) = run_once(&pool, audit_retention_days).await {
+                    let retention_days = settings.get().audit.retention_days;
+                    if let Err(error) = run_once(&pool, retention_days).await {
                         tracing::error!(%error, "cleanup failed");
                     }
                 }

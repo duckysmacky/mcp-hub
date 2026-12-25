@@ -221,6 +221,7 @@ pub struct AccessRecord {
     pub id: i64,
     pub grant_id: i64,
     pub user_id: i64,
+    pub is_admin: bool,
     pub instance_id: i64,
     pub resource: String,
     pub wrapped_dek: Vec<u8>,
@@ -370,15 +371,17 @@ pub async fn find_access_token(
 ) -> Result<Option<AccessRecord>, sqlx::Error> {
     sqlx::query_as!(
         AccessRecord,
-        "SELECT token.id, token.grant_id, grants.user_id, grants.instance_id, grants.resource,
-                token.wrapped_dek
+        "SELECT token.id, token.grant_id, grants.user_id, users.is_admin,
+                grants.instance_id, grants.resource, token.wrapped_dek
          FROM oauth_tokens AS token
          JOIN oauth_grants AS grants ON grants.id = token.grant_id
+         JOIN users ON users.id = grants.user_id
          WHERE token.token_hash = $1
            AND token.kind = 'access'
            AND token.expires_at > now()
            AND token.revoked_at IS NULL
-           AND grants.revoked_at IS NULL",
+           AND grants.revoked_at IS NULL
+           AND users.disabled_at IS NULL",
         token_hash,
     )
     .fetch_optional(pool)

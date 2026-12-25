@@ -4,7 +4,7 @@
 //! unchanged single-profile backends: it merges `tools/list`, adds a `hub_profile` argument to
 //! every tool, and routes `tools/call` to the chosen profile's credentials and session.
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Json,
@@ -124,7 +124,7 @@ fn sub_target<'a>(resolved: &'a Resolved<'a>, profile_id: i64) -> Target<'a> {
         auth: &resolved.auth,
         instance: &resolved.instance,
         profile_id,
-        template: Cow::Borrowed(resolved.template.as_ref()),
+        template: &resolved.template,
         filter_tools: false,
     }
 }
@@ -399,7 +399,7 @@ fn parse_sse_event(event: &[u8]) -> Option<Value> {
 }
 
 fn max_bytes(resolved: &Resolved<'_>) -> usize {
-    resolved.state.config.settings.limits.max_line_bytes
+    resolved.state.settings().limits.max_line_bytes
 }
 
 enum FirstFailure {

@@ -9,7 +9,7 @@ services:
       - "127.0.0.1:${HUB_PORT:-8080}:8080"
     volumes:
       - packages:/data/packages
-      - ./config:/etc/mcp-hub:ro # settings.toml, catalog.toml, catalog.lock
+      - ./config:/etc/mcp-hub # settings.toml, catalog.toml, catalog.lock
     tmpfs:
       - /tmp:size=256m
     depends_on:

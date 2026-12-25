@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE instances\n         SET needs_attention = NULL, updated_at = now()\n         FROM users\n         WHERE instances.user_id = users.id\n           AND instances.custom IS NOT NULL\n           AND instances.needs_attention = 'custom_disabled'\n           AND ($1 OR ($2 AND users.is_admin))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69b1ba574bdcf26b21fe4e1dd4904e62cb39320907bdb0fb8f11a239587122e4"
+}

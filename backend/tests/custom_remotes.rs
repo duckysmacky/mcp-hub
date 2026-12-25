@@ -232,15 +232,15 @@ async fn each_setting_only_governs_its_own_kind(pool: PgPool) {
             .await
             .unwrap()
     };
-    db::instances::sync_custom_servers(&pool, false, true)
+    db::instances::sync_custom_servers(&pool, false, true, true)
         .await
         .unwrap();
     assert_eq!(flag().await, None);
-    db::instances::sync_custom_servers(&pool, true, false)
+    db::instances::sync_custom_servers(&pool, true, false, true)
         .await
         .unwrap();
     assert_eq!(flag().await.as_deref(), Some("custom_disabled"));
-    db::instances::sync_custom_servers(&pool, false, true)
+    db::instances::sync_custom_servers(&pool, false, true, true)
         .await
         .unwrap();
     assert_eq!(flag().await, None);

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE invites SET used_at = now(), used_by = $2\n             WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()\n             RETURNING is_admin",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_admin",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "invites",
+            "name": "is_admin"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7b5134a9f3064efc3efc02b2d76d652bf251b36e8544586c09d19a78bebacc6a"
+}

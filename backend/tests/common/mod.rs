@@ -14,10 +14,10 @@ use std::{
 };
 
 use mcp_hub::{
-    app_state::AppState,
+    app_state::{AppState, CatalogState},
     build_router,
-    catalog::{Catalog, RuntimeKind, install::ResolvedServer},
-    config::{Config, Settings, SignupMode},
+    catalog::{Catalog, RuntimeKind, install::ResolvedServer, lock::CatalogLock},
+    config::{Config, Settings, SharedSettings, SignupMode},
     supervisor::Supervisor,
 };
 use reqwest::Response;
@@ -31,6 +31,8 @@ pub fn config_at(settings: Settings, public_url: &str, allow_signup: bool) -> Ar
     // Real Argon2 costs would make the suite crawl.
     settings.password_kdf.memory_kib = 256;
     settings.password_kdf.iterations = 1;
+    // Existing non-admin tests expect the first user to follow normal signup/non-admin rules.
+    settings.admin.first_user_setup = false;
     settings.server.signup = if allow_signup {
         SignupMode::Enabled
     } else {
@@ -41,6 +43,20 @@ pub fn config_at(settings: Settings, public_url: &str, allow_signup: bool) -> Ar
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         database: PgConnectOptions::new(),
         settings,
+        settings_path: PathBuf::new(),
+    })
+}
+
+pub fn config_raw(settings: Settings, settings_path: PathBuf) -> Arc<Config> {
+    let mut settings = settings;
+    settings.password_kdf.memory_kib = 256;
+    settings.password_kdf.iterations = 1;
+    Arc::new(Config {
+        public_url: DEFAULT_PUBLIC_URL.parse().unwrap(),
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        database: PgConnectOptions::new(),
+        settings,
+        settings_path,
     })
 }
 
@@ -53,12 +69,15 @@ pub fn state(pool: PgPool) -> AppState {
 }
 
 pub fn state_with(pool: PgPool, config: Arc<Config>, catalog: &str) -> AppState {
+    let shared_settings = SharedSettings::new(config.settings.clone());
     AppState::new(
-        config.clone(),
+        config,
+        shared_settings.clone(),
         pool,
         Catalog::parse(catalog).unwrap(),
         HashMap::new(),
-        Supervisor::new(config),
+        CatalogLock::default(),
+        Supervisor::new(shared_settings),
     )
 }
 
@@ -322,8 +341,12 @@ impl McpApp {
                 (server.id.clone(), resolved)
             })
             .collect();
-        let mut state = state_with(pool, config(settings), catalog);
-        state.bin_scripts = Arc::new(bin_scripts);
+        let state = state_with(pool, config(settings), catalog);
+        state.replace_catalog_state(CatalogState {
+            catalog: parsed,
+            bin_scripts,
+            lock: CatalogLock::default(),
+        });
         Self {
             app: TestApp::serve(state).await,
             _scratch: scratch,

@@ -1,7 +1,9 @@
 use std::{
+    fmt,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     str::FromStr,
+    sync::{Arc, RwLock},
 };
 
 use anyhow::{Context, bail};
@@ -18,10 +20,11 @@ pub struct Config {
     pub bind_addr: SocketAddr,
     pub database: PgConnectOptions,
     pub settings: Settings,
+    pub settings_path: PathBuf,
 }
 
 impl Config {
-    pub fn from_env(settings: Settings) -> anyhow::Result<Self> {
+    pub fn from_env(settings: Settings, settings_path: PathBuf) -> anyhow::Result<Self> {
         Ok(Self {
             public_url: required_env("PUBLIC_URL")?.parse()?,
             bind_addr: optional_env("BIND_ADDR")
@@ -30,7 +33,33 @@ impl Config {
                 .context("BIND_ADDR must be an address like 0.0.0.0:8080")?,
             database: database_options_from_env()?,
             settings,
+            settings_path,
         })
+    }
+}
+
+/// Live-reloadable handle to `Settings`. Readers clone an `Arc` and release the lock immediately.
+#[derive(Clone)]
+pub struct SharedSettings(Arc<RwLock<Arc<Settings>>>);
+
+impl SharedSettings {
+    pub fn new(settings: Settings) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(settings))))
+    }
+
+    pub fn get(&self) -> Arc<Settings> {
+        self.0
+            .read()
+            .expect("no code panics holding the settings lock")
+            .clone()
+    }
+
+    pub fn replace(&self, settings: Settings) {
+        let mut guard = self
+            .0
+            .write()
+            .expect("no code panics holding the settings lock");
+        *guard = Arc::new(settings);
     }
 }
 
@@ -113,10 +142,11 @@ pub fn host_is_loopback(url: &Url) -> bool {
 
 /// Non-sensitive tuning. Every key has a default and unknown keys are rejected,
 /// so a credential pasted into the file stops the hub from starting.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub server: ServerSettings,
+    pub admin: AdminSettings,
     pub catalog: CatalogSettings,
     pub paths: PathSettings,
     pub runtimes: RuntimeSettings,
@@ -130,13 +160,39 @@ pub struct Settings {
     pub password_kdf: PasswordKdfSettings,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerSettings {
     pub signup: SignupMode,
 }
 
-#[derive(Debug, Deserialize)]
+/// Operator-controlled policy for what admins may do through the hub.
+/// Never editable through the web UI so admins cannot escalate their own powers.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminSettings {
+    pub first_user_setup: bool,
+    pub allow_custom_servers: bool,
+    pub manage_users: bool,
+    pub manage_admins: bool,
+    pub manage_config: bool,
+    pub manage_catalog: bool,
+}
+
+impl Default for AdminSettings {
+    fn default() -> Self {
+        Self {
+            first_user_setup: true,
+            allow_custom_servers: true,
+            manage_users: true,
+            manage_admins: true,
+            manage_config: true,
+            manage_catalog: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CatalogSettings {
     /// Refuse to start unless `catalog.lock` covers every enabled server.
@@ -170,7 +226,7 @@ pub enum SignupMode {
     InviteOnly,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OAuthSettings {
     pub access_token_ttl_secs: u64,
@@ -188,7 +244,7 @@ impl Default for OAuthSettings {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionSettings {
     pub web_session_ttl_secs: u64,
@@ -202,7 +258,7 @@ impl Default for SessionSettings {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PasswordKdfSettings {
     pub memory_kib: u32,
@@ -230,7 +286,7 @@ impl PasswordKdfSettings {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HttpModeSettings {
     /// Inclusive range of loopback ports for upstream processes.
@@ -245,7 +301,7 @@ impl Default for HttpModeSettings {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NetworkSettings {
     /// The host's public IPs: `net_guard` allows them only on ports 443 and 80.
@@ -264,6 +320,23 @@ pub struct NetworkSettings {
 pub struct Cidr {
     network: IpAddr,
     prefix_bits: u8,
+}
+
+impl fmt::Display for Cidr {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let max_bits = if self.network.is_ipv4() { 32 } else { 128 };
+        if self.prefix_bits == max_bits {
+            write!(formatter, "{}", self.network)
+        } else {
+            write!(formatter, "{}/{}", self.network, self.prefix_bits)
+        }
+    }
+}
+
+impl Serialize for Cidr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 impl TryFrom<String> for Cidr {
@@ -311,7 +384,7 @@ impl Cidr {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuditSettings {
     pub retention_days: u32,
@@ -324,7 +397,7 @@ impl Default for AuditSettings {
 }
 
 /// Requests per client address per minute, except where a key says otherwise.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RateLimitSettings {
     pub login: u32,
@@ -356,7 +429,7 @@ impl Default for RateLimitSettings {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PathSettings {
     pub catalog: PathBuf,
@@ -377,7 +450,7 @@ impl Default for PathSettings {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RuntimeSettings {
     pub bun: PathBuf,
@@ -395,7 +468,7 @@ impl Default for RuntimeSettings {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitSettings {
     pub max_processes_per_user: usize,
@@ -450,6 +523,146 @@ impl Settings {
         };
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
+
+    /// Checks runtime bounds for settings edited through the API.
+    pub fn validate(&self) -> Result<(), String> {
+        let [first_port, last_port] = self.http_mode.port_range;
+        if first_port == 0 || first_port > last_port {
+            return Err("http_mode.port_range must be a valid non-zero port range".to_owned());
+        }
+        if self.catalog.custom_install_timeout_secs == 0 {
+            return Err("catalog.custom_install_timeout_secs must be greater than 0".to_owned());
+        }
+        let limits = &self.limits;
+        if limits.max_processes_per_user == 0
+            || limits.max_sessions_per_instance == 0
+            || limits.max_processes_total == 0
+            || limits.max_spawns_per_user_per_minute == 0
+            || limits.max_pending_requests_per_session == 0
+            || limits.max_instances_per_user <= 0
+            || limits.max_concurrent_password_hashes == 0
+            || limits.idle_timeout_secs == 0
+            || limits.initialize_timeout_secs == 0
+            || limits.request_timeout_secs == 0
+            || limits.upstream_start_timeout_secs == 0
+        {
+            return Err("all limits must be greater than 0".to_owned());
+        }
+        if limits.max_body_bytes < 1024
+            || limits.max_line_bytes < 1024
+            || limits.output_tail_bytes < 1024
+        {
+            return Err("byte limits must be at least 1024".to_owned());
+        }
+        let rates = &self.rate_limits;
+        if rates.login == 0
+            || rates.login_per_username == 0
+            || rates.signup == 0
+            || rates.password_change == 0
+            || rates.oauth_register == 0
+            || rates.oauth_authorize == 0
+            || rates.oauth_token == 0
+            || rates.oauth_revoke == 0
+            || rates.remote_connect == 0
+        {
+            return Err("all rate limits must be greater than 0".to_owned());
+        }
+        if self.oauth.access_token_ttl_secs == 0
+            || self.oauth.refresh_token_ttl_secs == 0
+            || self.oauth.auth_code_ttl_secs == 0
+        {
+            return Err("all OAuth TTLs must be greater than 0".to_owned());
+        }
+        if self.sessions.web_session_ttl_secs == 0 {
+            return Err("sessions.web_session_ttl_secs must be greater than 0".to_owned());
+        }
+        if self.password_kdf.memory_kib < 8
+            || self.password_kdf.iterations == 0
+            || self.password_kdf.parallelism == 0
+        {
+            return Err(
+                "password_kdf requires memory_kib >= 8, iterations >= 1, and parallelism >= 1"
+                    .to_owned(),
+            );
+        }
+        if self.audit.retention_days == 0 {
+            return Err("audit.retention_days must be greater than 0".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
+    }
+}
+
+/// Checks whether a file (or its parent directory if it doesn't exist yet) can be updated atomically.
+pub fn is_path_writable(path: &Path) -> bool {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return false;
+    };
+    if !parent.is_dir() {
+        return false;
+    }
+    let probe = parent.join(format!(
+        ".mcp-hub-probe-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Atomically writes `contents` to `path` via a temp file in the same directory and rename.
+pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path has no parent directory",
+        )
+    })?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let temp = parent.join(format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let write_result = (|| -> std::io::Result<()> {
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -558,5 +771,26 @@ mod tests {
         let missing = Path::new("/nonexistent/settings.toml");
         assert!(Settings::load(missing, false).is_ok());
         assert!(Settings::load(missing, true).is_err());
+    }
+
+    #[test]
+    fn settings_round_trip_through_toml_and_validate() {
+        let mut settings = Settings::default();
+        settings.network.trusted_proxies = vec![
+            Cidr::try_from("172.16.0.0/12".to_owned()).unwrap(),
+            Cidr::try_from("10.0.0.1".to_owned()).unwrap(),
+        ];
+        assert!(settings.validate().is_ok());
+        let text = settings.to_toml().unwrap();
+        let parsed: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.admin, AdminSettings::default());
+        assert_eq!(
+            parsed.network.trusted_proxies,
+            settings.network.trusted_proxies
+        );
+
+        let mut invalid = Settings::default();
+        invalid.http_mode.port_range = [42000, 41000];
+        assert!(invalid.validate().is_err());
     }
 }

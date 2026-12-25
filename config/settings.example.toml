@@ -7,6 +7,14 @@
 [server]
 signup = "invite-only"  # enabled, disabled, invite-only
 
+[admin]
+first_user_setup     = true  # allow creating the first user as an admin when no users exist yet
+allow_custom_servers = true  # allow admins to add custom servers even when catalog.allow_custom_servers = false
+manage_users         = true  # allow admins to view/manage users and invites in the GUI
+manage_admins        = true  # allow admins to promote and demote other admins in the GUI
+manage_config        = true  # allow admins to edit settings.toml in the GUI
+manage_catalog       = true  # allow admins to edit catalog.toml and regenerate catalog.lock in the GUI
+
 [catalog]
 require_lock = true           # false: start without a catalog.lock, resolving what it doesn't cover
 allow_custom_servers = false  # true: allow users to define and run custom server templates

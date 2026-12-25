@@ -21,7 +21,6 @@ pub const SCOPE: &str = "mcp";
 
 /// The routes outside `/api`. These use no cookies, so they need no CSRF checks.
 pub fn routes(state: &AppState) -> Router<AppState> {
-    let limits = &state.config.settings.rate_limits;
     Router::new()
         .route(
             "/.well-known/oauth-authorization-server",
@@ -35,7 +34,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/oauth/register",
             state.limited(
                 "oauth_register",
-                limits.oauth_register,
+                |limits| limits.oauth_register,
                 post(register::register),
             ),
         )
@@ -43,17 +42,25 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/oauth/authorize",
             state.limited(
                 "oauth_authorize",
-                limits.oauth_authorize,
+                |limits| limits.oauth_authorize,
                 get(authorize::authorize),
             ),
         )
         .route(
             "/oauth/token",
-            state.limited("oauth_token", limits.oauth_token, post(token::token)),
+            state.limited(
+                "oauth_token",
+                |limits| limits.oauth_token,
+                post(token::token),
+            ),
         )
         .route(
             "/oauth/revoke",
-            state.limited("oauth_revoke", limits.oauth_revoke, post(revoke::revoke)),
+            state.limited(
+                "oauth_revoke",
+                |limits| limits.oauth_revoke,
+                post(revoke::revoke),
+            ),
         )
 }
 

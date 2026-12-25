@@ -11,7 +11,7 @@ use mcp_hub::{
     },
     cleanup,
     cli::{self, Cli, Command},
-    config::{Config, Settings, SignupMode},
+    config::{Config, Settings, SharedSettings, SignupMode},
     db,
     supervisor::Supervisor,
 };
@@ -29,11 +29,14 @@ async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     init_tracing(matches!(command, Command::Run));
 
-    let settings = match &settings {
-        Some(path) => Settings::load(path, true)?,
-        None => Settings::load(DEFAULT_SETTINGS_PATH.as_ref(), false)?,
+    let (settings, settings_path) = match settings {
+        Some(path) => (Settings::load(&path, true)?, path),
+        None => {
+            let path = std::path::PathBuf::from(DEFAULT_SETTINGS_PATH);
+            (Settings::load(&path, false)?, path)
+        }
     };
-    let config = Arc::new(Config::from_env(settings)?);
+    let config = Arc::new(Config::from_env(settings, settings_path)?);
     match command {
         Command::Run => serve(config).await,
         command => cli::run(command, &config).await,
@@ -102,6 +105,7 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
         &pool,
         catalog_settings.allow_custom_servers,
         catalog_settings.allow_custom_remotes,
+        config.settings.admin.allow_custom_servers,
     )
     .await?;
 
@@ -110,20 +114,23 @@ async fn serve(config: Arc<Config>) -> anyhow::Result<()> {
         .with_context(|| format!("binding {}", config.bind_addr))?;
     tracing::info!(address = %config.bind_addr, public_url = config.public_url.as_str(), "listening");
 
-    let supervisor = Supervisor::new(config.clone());
+    let shared_settings = SharedSettings::new(config.settings.clone());
+    let supervisor = Supervisor::new(shared_settings.clone());
     supervisor.spawn_reaper();
     supervisor.spawn_stop_listener(pool.clone());
     let cleanup_shutdown = CancellationToken::new();
     cleanup::spawn(
         pool.clone(),
-        config.settings.audit.retention_days,
+        shared_settings.clone(),
         cleanup_shutdown.clone(),
     );
     let state = AppState::new(
         config,
+        shared_settings,
         pool.clone(),
         catalog,
         bin_scripts,
+        lock,
         supervisor.clone(),
     );
     let (drain_started, drain_signal) = tokio::sync::oneshot::channel::<()>();

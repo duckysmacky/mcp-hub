@@ -179,7 +179,7 @@ fn uv_command(runtimes: &RuntimeSettings, packages_dir: &Path, directory: &Path)
 
 /// Installs exactly what the lockfile lists. `--only-binary` is Python's
 /// `--ignore-scripts`: no package code runs at install.
-async fn install_server(
+pub async fn install_server(
     server: &LocalServer,
     lock: &CatalogLock,
     packages_dir: &Path,
@@ -270,7 +270,7 @@ async fn lock_missing(
     Ok(())
 }
 
-async fn lock_entry(
+pub async fn lock_entry(
     server: &LocalServer,
     packages_dir: &Path,
     work_dir: &Path,

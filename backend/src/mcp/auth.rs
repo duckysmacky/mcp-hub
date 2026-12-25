@@ -15,6 +15,7 @@ use crate::{
 /// A verified token whose audience is this request's URL.
 pub struct Authenticated {
     pub user_id: i64,
+    pub is_admin: bool,
     pub instance_id: i64,
     token: Token,
     token_row_id: i64,
@@ -57,6 +58,7 @@ pub async fn authenticate(
     db::oauth::touch_grant(&state.pool, record.grant_id).await?;
     Ok(Authenticated {
         user_id: record.user_id,
+        is_admin: record.is_admin,
         instance_id: record.instance_id,
         token,
         token_row_id: record.id,

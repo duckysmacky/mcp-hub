@@ -387,31 +387,75 @@ fn headers_too_long(headers: &BTreeMap<String, String>) -> bool {
 }
 
 /// One `[[server]]` as written. Which fields are allowed depends on `type`.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ServerEntry {
-    id: String,
+pub struct ServerEntry {
+    pub id: String,
     #[serde(default = "default_true")]
-    enabled: bool,
+    pub enabled: bool,
     #[serde(default, rename = "type")]
-    server_type: ServerType,
-    #[serde(default)]
-    env: Vec<EnvSpec>,
+    pub server_type: ServerType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<EnvSpec>,
 
-    mode: Option<ServerMode>,
-    runtime: Option<RuntimeKind>,
-    package: Option<String>,
-    bin: Option<String>,
-    bin_args: Option<Vec<String>>,
-    http: Option<HttpSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ServerMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin_args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpSettings>,
 
-    url: Option<String>,
-    auth: Option<RemoteAuth>,
-    headers: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<RemoteAuth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
 }
 
 impl ServerEntry {
-    fn into_template(self) -> Result<ServerTemplate, String> {
+    pub fn from_template(server: &ServerTemplate) -> Self {
+        match &server.backend {
+            Backend::Local(local) => Self {
+                id: server.id.clone(),
+                enabled: server.enabled,
+                server_type: ServerType::Local,
+                env: server.env.clone(),
+                mode: Some(local.mode),
+                runtime: Some(local.runtime),
+                package: Some(local.package.clone()),
+                bin: local.bin.clone(),
+                bin_args: (!local.bin_args.is_empty()).then(|| local.bin_args.clone()),
+                http: local.http.clone(),
+                url: None,
+                auth: None,
+                headers: None,
+            },
+            Backend::Remote(remote) => Self {
+                id: server.id.clone(),
+                enabled: server.enabled,
+                server_type: ServerType::Remote,
+                env: server.env.clone(),
+                mode: None,
+                runtime: None,
+                package: None,
+                bin: None,
+                bin_args: None,
+                http: None,
+                url: Some(remote.url.to_string()),
+                auth: Some(remote.auth),
+                headers: (!remote.headers.is_empty()).then(|| remote.headers.clone()),
+            },
+        }
+    }
+
+    pub fn into_template(self) -> Result<ServerTemplate, String> {
         let foreign_fields = match self.server_type {
             ServerType::Local => vec![
                 ("url", self.url.is_some()),
@@ -462,7 +506,7 @@ impl ServerEntry {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogFile {
     #[serde(default)]
@@ -483,15 +527,13 @@ impl Catalog {
         Self::parse(&text)
     }
 
-    pub fn parse(text: &str) -> Result<Self, CatalogError> {
-        let file: CatalogFile = toml::from_str(text)?;
+    pub fn from_servers(servers_list: Vec<ServerTemplate>) -> Result<Self, CatalogError> {
         let mut servers = BTreeMap::new();
-        for entry in file.server {
-            let id = entry.id.clone();
-            let server = entry
-                .into_template()
-                .and_then(|server| validate_server(&server).map(|()| server))
-                .map_err(|reason| CatalogError::Invalid { server: id, reason })?;
+        for server in servers_list {
+            validate_server(&server).map_err(|reason| CatalogError::Invalid {
+                server: server.id.clone(),
+                reason,
+            })?;
             if servers.contains_key(&server.id) {
                 return Err(CatalogError::Invalid {
                     server: server.id,
@@ -501,6 +543,26 @@ impl Catalog {
             servers.insert(server.id.clone(), server);
         }
         Ok(Self { servers })
+    }
+
+    pub fn parse(text: &str) -> Result<Self, CatalogError> {
+        let file: CatalogFile = toml::from_str(text)?;
+        let mut templates = Vec::with_capacity(file.server.len());
+        for entry in file.server {
+            let id = entry.id.clone();
+            let server = entry
+                .into_template()
+                .map_err(|reason| CatalogError::Invalid { server: id, reason })?;
+            templates.push(server);
+        }
+        Self::from_servers(templates)
+    }
+
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        let file = CatalogFile {
+            server: self.servers.values().map(ServerEntry::from_template).collect(),
+        };
+        toml::to_string_pretty(&file)
     }
 
     pub fn get(&self, id: &str) -> Option<&ServerTemplate> {
@@ -535,7 +597,7 @@ impl Catalog {
     }
 }
 
-fn validate_server(server: &ServerTemplate) -> Result<(), String> {
+pub fn validate_server(server: &ServerTemplate) -> Result<(), String> {
     if !is_valid_server_id(&server.id) {
         return Err("id must match ^[a-z0-9][a-z0-9-]{0,31}$".to_owned());
     }

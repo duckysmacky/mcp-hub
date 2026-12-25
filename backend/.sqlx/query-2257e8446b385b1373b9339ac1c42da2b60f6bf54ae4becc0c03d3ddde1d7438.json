@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, username, created_at, disabled_at FROM users ORDER BY id",
+  "query": "SELECT users.id, users.username, users.is_admin, users.created_at, users.disabled_at,\n                  COUNT(instances.id) AS \"instance_count!\"\n           FROM users\n           LEFT JOIN instances ON instances.user_id = users.id\n           GROUP BY users.id\n           ORDER BY users.id",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "is_admin",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "is_admin"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "disabled_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -46,6 +57,12 @@
             "name": "disabled_at"
           }
         }
+      },
+      {
+        "ordinal": 5,
+        "name": "instance_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -55,8 +72,10 @@
       false,
       false,
       false,
-      true
+      false,
+      true,
+      null
     ]
   },
-  "hash": "aeebfa3dc614c9018f25f34bad6ee8052a211af61814dc8d55b08d569afed9fc"
+  "hash": "2257e8446b385b1373b9339ac1c42da2b60f6bf54ae4becc0c03d3ddde1d7438"
 }

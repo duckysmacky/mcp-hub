@@ -4,7 +4,7 @@ use mcp_hub::{
     bridge::stdio::BridgeSession,
     catalog::RuntimeKind,
     catalog::install::ResolvedServer,
-    config::{LimitSettings, Settings},
+    config::{LimitSettings, Settings, SharedSettings},
     supervisor::{StartRequest, Supervisor, SupervisorError},
 };
 use serde_json::json;
@@ -18,7 +18,12 @@ fn supervisor(limits: LimitSettings) -> (Arc<Supervisor>, TempDir) {
     settings.runtimes.bun = common::fake_mcp_path();
     settings.paths.scratch = scratch.path().to_owned();
     settings.limits = limits;
-    (Supervisor::new(common::config(settings)), scratch)
+    (
+        Supervisor::new(SharedSettings::new(
+            common::config(settings).settings.clone(),
+        )),
+        scratch,
+    )
 }
 
 async fn start(
@@ -244,7 +249,9 @@ async fn a_missing_runtime_is_an_error_and_leaves_no_scratch_dir() {
     let mut settings = Settings::default();
     settings.runtimes.bun = "/nonexistent/runtime".into();
     settings.paths.scratch = scratch.path().to_owned();
-    let supervisor = Supervisor::new(common::config(settings));
+    let supervisor = Supervisor::new(SharedSettings::new(
+        common::config(settings).settings.clone(),
+    ));
 
     assert!(start(&supervisor, 1, 10).await.is_err());
     assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);

@@ -18,7 +18,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{app_state::AppState, config::Cidr, error::ApiError};
+use crate::{
+    app_state::AppState,
+    config::{Cidr, RateLimitSettings},
+    error::ApiError,
+};
 
 const WINDOW: Duration = Duration::from_secs(60);
 const MAX_TRACKED_KEYS: usize = 100_000;
@@ -115,7 +119,8 @@ fn request_key(state: &AppState, request: &Request) -> String {
     let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
         return "unknown".to_owned();
     };
-    let trusted = &state.config.settings.network.trusted_proxies;
+    let settings = state.settings();
+    let trusted = &settings.network.trusted_proxies;
     if request.headers().contains_key(FORWARDED_FOR)
         && !trusted.iter().any(|range| range.contains(peer.ip()))
         && !state
@@ -132,15 +137,18 @@ fn request_key(state: &AppState, request: &Request) -> String {
     ip_key(resolve_client_ip(peer.ip(), request.headers(), trusted))
 }
 
-/// Middleware state: the app, then the bucket's name and its limit per address per minute.
-pub type LimitState = (AppState, &'static str, u32);
+pub type LimitFn = fn(&RateLimitSettings) -> u32;
+
+/// Middleware state: the app, then the bucket's name and a live limit selector.
+pub type LimitState = (AppState, &'static str, LimitFn);
 
 pub async fn limit_by_ip(
-    State((state, bucket, limit)): State<LimitState>,
+    State((state, bucket, limit_fn)): State<LimitState>,
     request: Request,
     next: Next,
 ) -> Response {
     let key = request_key(&state, &request);
+    let limit = limit_fn(&state.settings().rate_limits);
     match state.rate_limiter.check(bucket, &key, limit) {
         Ok(()) => next.run(request).await,
         Err(error) => error.into_response(),

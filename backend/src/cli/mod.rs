@@ -15,8 +15,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::{config::Config, db, supervisor::STOP_CHANNEL};
 
 pub use catalog::CatalogCommand;
-pub use invite::{InviteCommand, create_invite};
-pub use user::{UserCommand, disable_user, enable_user, reset_password};
+pub use invite::{InviteCommand, MAX_INVITE_DAYS, create_invite, create_invite_with_role};
+pub use user::{UserCommand, demote_user, disable_user, enable_user, promote_user, reset_password};
 
 #[derive(Debug, Parser)]
 #[command(version, about, arg_required_else_help = true)]
@@ -124,14 +124,28 @@ mod tests {
                 .command,
             Command::Invite(InviteCommand::Create {
                 days: 3,
-                note: Some("for bob".to_owned())
+                note: Some("for bob".to_owned()),
+                admin: false,
             })
         );
         assert_eq!(
-            parsed(&["invite", "create"]).unwrap().command,
+            parsed(&["invite", "create", "--admin"]).unwrap().command,
             Command::Invite(InviteCommand::Create {
                 days: 7,
-                note: None
+                note: None,
+                admin: true,
+            })
+        );
+        assert_eq!(
+            parsed(&["user", "promote", "bob"]).unwrap().command,
+            Command::User(UserCommand::Promote {
+                username: "bob".to_owned(),
+            })
+        );
+        assert_eq!(
+            parsed(&["user", "demote", "bob"]).unwrap().command,
+            Command::User(UserCommand::Demote {
+                username: "bob".to_owned(),
             })
         );
         assert_eq!(

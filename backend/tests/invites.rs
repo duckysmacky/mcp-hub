@@ -3,9 +3,9 @@ use std::{collections::HashMap, sync::Arc};
 use common::{TestApp, config};
 use mcp_hub::{
     app_state::AppState,
-    catalog::Catalog,
+    catalog::{Catalog, lock::CatalogLock},
     cli,
-    config::{Settings, SignupMode},
+    config::{Settings, SharedSettings, SignupMode},
     db,
     supervisor::Supervisor,
 };
@@ -21,12 +21,15 @@ async fn invite_only_app(pool: PgPool) -> TestApp {
     let mut base = config(Settings::default());
     let settings = &mut Arc::get_mut(&mut base).unwrap().settings;
     settings.server.signup = SignupMode::InviteOnly;
+    let shared = SharedSettings::new(base.settings.clone());
     TestApp::serve(AppState::new(
-        base.clone(),
+        base,
+        shared.clone(),
         pool,
         Catalog::parse("").unwrap(),
         HashMap::new(),
-        Supervisor::new(base),
+        CatalogLock::default(),
+        Supervisor::new(shared),
     ))
     .await
 }
@@ -48,7 +51,10 @@ async fn the_config_reports_the_mode(pool: PgPool) {
         .json()
         .await
         .unwrap();
-    assert_eq!(config, json!({ "signup": "invite-only" }));
+    assert_eq!(
+        config,
+        json!({ "signup": "invite-only", "needs_setup": false })
+    );
 }
 
 #[sqlx::test]

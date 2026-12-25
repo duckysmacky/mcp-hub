@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, note, created_at, expires_at, used_at FROM invites ORDER BY id",
+  "query": "SELECT invites.id, invites.note, invites.is_admin,\n                  invites.created_at, invites.expires_at, invites.used_at,\n                  users.username AS \"used_by_username?\"\n           FROM invites\n           LEFT JOIN users ON users.id = invites.used_by\n           ORDER BY invites.id",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,17 @@
       },
       {
         "ordinal": 2,
+        "name": "is_admin",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "invites",
+            "name": "is_admin"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -48,13 +59,24 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "used_at",
         "type_info": "Timestamptz",
         "origin": {
           "Table": {
             "table": "invites",
             "name": "used_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "used_by_username?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
           }
         }
       }
@@ -67,8 +89,10 @@
       true,
       false,
       false,
-      true
+      false,
+      true,
+      false
     ]
   },
-  "hash": "707d1b5e5a42c8aad9e1d5da33b299603dcf97d0afc3c362187e839e4108bd63"
+  "hash": "2f6d4f820610042fe91e0b404a342a12bfab01fbeb011fcdaf6649a762eddd0a"
 }

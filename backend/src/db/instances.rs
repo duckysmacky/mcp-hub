@@ -1,6 +1,8 @@
 //! Every query that takes a request's id also takes the user id, so ownership can't
 //! be forgotten: another user's instance simply isn't found.
 
+use std::collections::HashMap;
+
 use sqlx::{PgPool, types::Json};
 use time::OffsetDateTime;
 
@@ -299,33 +301,71 @@ pub async fn sync_with_catalog(
     Ok(())
 }
 
-/// Flags custom instances while the operator has their kind turned off, and clears the flag
-/// when it's back. Like a returning catalog server, they stay disabled until started again.
+/// Flags custom instances whose owner is not allowed to run that kind of custom server, and
+/// clears the flag for owners who are allowed. Returning instances stay disabled until started again.
 pub async fn sync_custom_servers(
     pool: &PgPool,
     local_allowed: bool,
     remote_allowed: bool,
+    admin_allowed: bool,
 ) -> Result<(), sqlx::Error> {
     sqlx::query!(
-        "UPDATE instances SET needs_attention = NULL, updated_at = now()
-         WHERE custom IS NOT NULL AND needs_attention = 'custom_disabled'
-           AND CASE WHEN custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END",
+        "UPDATE instances
+         SET needs_attention = NULL, updated_at = now()
+         FROM users
+         WHERE instances.user_id = users.id
+           AND instances.custom IS NOT NULL
+           AND instances.needs_attention = 'custom_disabled'
+           AND ((CASE WHEN instances.custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END)
+                OR ($3 AND users.is_admin))",
         local_allowed,
         remote_allowed,
+        admin_allowed,
     )
     .execute(pool)
     .await?;
     sqlx::query!(
         "UPDATE instances
          SET enabled = false, needs_attention = 'custom_disabled', updated_at = now()
-         WHERE custom IS NOT NULL AND needs_attention IS DISTINCT FROM 'custom_disabled'
-           AND NOT CASE WHEN custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END",
+         FROM users
+         WHERE instances.user_id = users.id
+           AND instances.custom IS NOT NULL
+           AND instances.needs_attention IS DISTINCT FROM 'custom_disabled'
+           AND NOT ((CASE WHEN instances.custom->>'type' = 'remote' THEN $2::boolean ELSE $1 END)
+                    OR ($3 AND users.is_admin))",
         local_allowed,
         remote_allowed,
+        admin_allowed,
     )
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// The ids of custom instances owned by a specific user.
+pub async fn custom_ids_of_user(pool: &PgPool, user_id: i64) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar!(
+        "SELECT id FROM instances WHERE user_id = $1 AND custom IS NOT NULL",
+        user_id,
+    )
+    .fetch_all(pool)
+    .await
+}
+
+/// Counts how many instances reference each catalog server id.
+pub async fn counts_by_server(pool: &PgPool) -> Result<HashMap<String, i64>, sqlx::Error> {
+    let rows = sqlx::query!(
+        r#"SELECT server_id, COUNT(*) AS "count!"
+           FROM instances
+           WHERE custom IS NULL
+           GROUP BY server_id"#
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.server_id, row.count))
+        .collect())
 }
 
 /// Remembers what `tools/list` returned, for the tool filter UI. A later page of a

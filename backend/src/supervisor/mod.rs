@@ -21,7 +21,7 @@ use crate::{
         stdio::{BridgeError, BridgeSession, SessionLimits, SpawnParams},
     },
     catalog::{HttpSettings, RuntimeKind, install::ResolvedServer},
-    config::{Config, RuntimeSettings},
+    config::{RuntimeSettings, SharedSettings},
     process::{ChildSpec, EnvValue, InstanceOutput, build_child_command, create_scratch_dir},
 };
 
@@ -310,7 +310,7 @@ impl Registry {
 }
 
 pub struct Supervisor {
-    config: Arc<Config>,
+    settings: SharedSettings,
     registry: Mutex<Registry>,
     // ponytail: serializes every spawn across all users. A spawn takes milliseconds,
     // so this is fine at this scale; use per-instance locks if startups ever queue up.
@@ -320,7 +320,7 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    pub fn new(config: Arc<Config>) -> Arc<Self> {
+    pub fn new(settings: SharedSettings) -> Arc<Self> {
         let upstream_client = reqwest::Client::builder()
             // A redirect must never carry injected credentials anywhere else.
             .redirect(reqwest::redirect::Policy::none())
@@ -328,7 +328,7 @@ impl Supervisor {
             .build()
             .expect("only fixed settings are used, and they are valid");
         Arc::new(Self {
-            config,
+            settings,
             registry: Mutex::default(),
             spawn_lock: tokio::sync::Mutex::new(()),
             shutting_down: CancellationToken::new(),
@@ -351,7 +351,8 @@ impl Supervisor {
         &self,
         request: StartRequest<'_>,
     ) -> Result<Arc<BridgeSession>, SupervisorError> {
-        let limits = &self.config.settings.limits;
+        let settings = self.settings.get();
+        let limits = &settings.limits;
         let _spawn_guard = self.spawn_lock.lock().await;
         if self.shutting_down.is_cancelled() {
             return Err(SupervisorError::TooManyProcesses);
@@ -364,11 +365,11 @@ impl Supervisor {
         )?;
 
         let session_id = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
-        let scratch_dir = create_scratch_dir(&self.config.settings.paths.scratch, &session_id)
+        let scratch_dir = create_scratch_dir(&settings.paths.scratch, &session_id)
             .await
             .map_err(SupervisorError::Scratch)?;
         let command = build_child_command(&ChildSpec {
-            runtime_binary: runtime_binary(&self.config.settings.runtimes, request.runtime),
+            runtime_binary: runtime_binary(&settings.runtimes, request.runtime),
             is_python: request.runtime.is_python(),
             script: &request.server.script,
             args: request.args,
@@ -410,7 +411,8 @@ impl Supervisor {
         &self,
         request: StartUpstream<'_>,
     ) -> Result<Arc<UpstreamProcess>, SupervisorError> {
-        let limits = &self.config.settings.limits;
+        let settings = self.settings.get();
+        let limits = &settings.limits;
         let _spawn_guard = self.spawn_lock.lock().await;
         if self.shutting_down.is_cancelled() {
             return Err(SupervisorError::TooManyProcesses);
@@ -433,11 +435,11 @@ impl Supervisor {
             Zeroizing::new(port.to_string()),
         ));
         let directory_name = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
-        let scratch_dir = create_scratch_dir(&self.config.settings.paths.scratch, &directory_name)
+        let scratch_dir = create_scratch_dir(&settings.paths.scratch, &directory_name)
             .await
             .map_err(SupervisorError::Scratch)?;
         let command = build_child_command(&ChildSpec {
-            runtime_binary: runtime_binary(&self.config.settings.runtimes, request.runtime),
+            runtime_binary: runtime_binary(&settings.runtimes, request.runtime),
             is_python: request.runtime.is_python(),
             script: &request.server.script,
             args: request.args,
@@ -510,7 +512,7 @@ impl Supervisor {
 
     /// Finds a port that no upstream holds and that nothing else is listening on.
     fn allocate_port(&self) -> Result<u16, SupervisorError> {
-        let [first, last] = self.config.settings.http_mode.port_range;
+        let [first, last] = self.settings.get().http_mode.port_range;
         let registry = self.registry();
         (first..=last)
             .find(|&port| {
@@ -531,7 +533,8 @@ impl Supervisor {
         profile_id: i64,
         is_session: bool,
     ) -> Result<InstanceOutput, SupervisorError> {
-        let limits = &self.config.settings.limits;
+        let settings = self.settings.get();
+        let limits = &settings.limits;
         let mut registry = self.registry();
         registry.remove_dead();
 
@@ -827,7 +830,7 @@ impl Supervisor {
 
     /// Stops processes idle past the limit. Never one with a request still running.
     pub fn reap_idle(&self) {
-        let idle_timeout = Duration::from_secs(self.config.settings.limits.idle_timeout_secs);
+        let idle_timeout = Duration::from_secs(self.settings.get().limits.idle_timeout_secs);
         let mut registry = self.registry();
         registry.remove_dead();
         registry.sessions.retain(|_, session| {
