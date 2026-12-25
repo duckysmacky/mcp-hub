@@ -28,6 +28,7 @@ A self-hosted, multi-user gateway that turns MCP servers into remote endpoints y
     - [Updating](#updating)
     - [Using an external Postgres](#using-an-external-postgres)
     - [Backups](#backups)
+    - [Admin interface](#admin-interface)
     - [Operator commands](#operator-commands)
   - [Setting up the catalog](#setting-up-the-catalog)
     - [Adding a server](#adding-a-server)
@@ -109,6 +110,7 @@ A single-page app served by the hub itself, with no separate frontend container:
 - Environment variables grouped into required and optional, with write-only secrets
 - Tool filter and connected apps
 - Settings for password, theme (dark or light), and language (English or Russian)
+- Admin tabs for managing users and invites, editing the catalog, and changing server settings
 
 ## Installation
 
@@ -136,15 +138,15 @@ Edit `.env`:
 docker compose up -d
 ```
 
-The hub is closed by default, so create an invite code for your own account:
+On a fresh database, open `PUBLIC_URL` to create the first account, which automatically becomes an **admin** (when `admin.first_user_setup = true`, the default).
+
+If you turned off `admin.first_user_setup` or prefer creating invites from the terminal, generate an admin invite code and sign up with it instead:
 
 ```sh
-docker compose exec app mcp-hub invite create
+docker compose exec app mcp-hub invite create --admin
 ```
 
-Open `PUBLIC_URL` and sign up with that code.
-
-The hub has no servers to offer yet. To start with the included examples (Taiga and Firefly III):
+The hub has no servers to offer yet. You can add servers directly from the **Catalog** tab in the web interface (make sure `./config` is writable by UID `10001`), or start with the included examples (Taiga and Firefly III):
 
 ```sh
 cp config/catalog.example.toml config/catalog.toml
@@ -189,13 +191,22 @@ Your files in `config/` are ignored by git, so `git pull` won't touch them.
 cp config/settings.example.toml config/settings.toml
 ```
 
-Unknown keys are rejected, and changes apply on restart. The ones you're most likely to want:
+Unknown keys are rejected. Changes edited on disk apply on restart; changes saved from the admin **Config** tab apply live (except `limits.max_body_bytes` and `limits.max_concurrent_password_hashes`, which require a restart). The `[admin]`, `[paths]`, and `[runtimes]` sections can only be changed in `settings.toml` on disk.
+
+The keys you're most likely to want:
 
 | Key | Default | Description |
 |---|---|---|
 | `server.signup` | `invite-only` | `invite-only`, `enabled`, or `disabled` |
+| `admin.first_user_setup` | `true` | Let the first user on an empty database sign up as an admin without an invite |
+| `admin.allow_custom_servers` | `true` | Let admins create custom local and remote servers even when global custom servers are off |
+| `admin.manage_users` | `true` | Allow admins to manage users and invites in the web interface |
+| `admin.manage_admins` | `true` | Allow admins to promote and demote other admins in the web interface |
+| `admin.manage_config` | `true` | Allow admins to edit `settings.toml` in the web interface |
+| `admin.manage_catalog` | `true` | Allow admins to edit `catalog.toml` and regenerate `catalog.lock` in the web interface |
 | `catalog.require_lock` | `true` | Refuse to start without a matching lockfile |
 | `catalog.allow_custom_servers` | `false` | Let users define their own servers. Read [Custom servers](#custom-servers) first |
+| `catalog.allow_custom_remotes` | `false` | Let users add remote MCP servers by URL. Read [Remote servers by URL](#remote-servers-by-url) first |
 | `limits.max_processes_per_user` | `6` | Running processes per user |
 | `limits.max_processes_total` | `50` | Running processes across the hub |
 | `limits.max_instances_per_user` | `20` | Instances per user |
@@ -290,16 +301,31 @@ docker compose exec database pg_dump -U mcp_hub mcp_hub > backup.sql
 
 The dump doesn't reveal stored values, but it does contain usernames, slugs, and client metadata.
 
+### Admin interface
+
+Users with the **admin** role get three additional tabs in the web interface:
+
+- **Users:** List accounts, promote or demote admins, enable or disable accounts, reset passwords (which wipes that user's stored values), and create or revoke regular and admin invite codes
+- **Catalog:** Add, edit, disable, reinstall, or delete local and remote catalog servers. Saving a local server automatically regenerates `catalog.lock`, installs its packages, and reloads the catalog live without restarting
+- **Config:** Edit `settings.toml` with live reload. `[admin]`, `[paths]`, and `[runtimes]` are shown read-only so admins cannot escalate privileges or change host paths from the browser
+
+Each capability can be turned off individually under `[admin]` in `settings.toml`.
+
+To save changes from **Catalog** or **Config** inside Docker, the mounted `./config` directory must be writable by the container user (UID `10001`). If `./config` is mounted read-only, both tabs stay view-only and files can still be managed on the host. Saving from the web interface rewrites `settings.toml` or `catalog.toml` without comments; `config/settings.example.toml` and `config/catalog.example.toml` keep the commented reference.
+
 ### Operator commands
 
-There's no admin web interface. Operator tasks run through the binary:
+Operator tasks can also run through the binary, including when web management is disabled or `./config` is mounted read-only:
 
 ```sh
 mcp-hub user list
+mcp-hub user promote <username>
+mcp-hub user demote <username>
 mcp-hub user disable <username>
 mcp-hub user enable <username>
 mcp-hub user reset-password <username>   # wipes that user's stored values
 mcp-hub invite create --days 7 --note "for Sam"
+mcp-hub invite create --admin            # invite that grants the admin role
 mcp-hub invite list
 mcp-hub invite revoke <id>
 mcp-hub catalog reinstall <server-id>
@@ -307,7 +333,7 @@ mcp-hub catalog reinstall <server-id>
 
 ## Setting up the catalog
 
-The catalog is `config/catalog.toml`. `config/catalog.example.toml` is a full, working example.
+The catalog is `config/catalog.toml`. `config/catalog.example.toml` is a full, working example. Admins can manage entries directly from the **Catalog** tab in the web interface (which writes `catalog.toml`, updates `catalog.lock`, installs packages, and reloads live), or edit the file on disk as shown below.
 
 ### Adding a server
 
@@ -339,7 +365,7 @@ required    = true
 | `bin` | no | Which entry point to run. Required for `uv`, and for npm packages with several. Not allowed for `binary` |
 | `bin_args` | no | Fixed arguments |
 
-After any change, regenerate the lockfile and restart:
+After editing `config/catalog.toml` on disk, regenerate the lockfile and restart (edits made in the **Catalog** tab do this automatically without a restart):
 
 ```sh
 docker compose run --rm --no-deps -T app catalog lock --output - > config/catalog.lock.new && mv config/catalog.lock.new config/catalog.lock
@@ -381,7 +407,7 @@ Any value that parses as a URL is checked when it's saved, and again when a proc
 
 `config/catalog.lock` records the whole dependency tree of every enabled server, so what runs can't change without you noticing. Commit it next to your catalog, if you keep them in a repository.
 
-The hub won't start if the lock is missing or doesn't match an enabled server. Upgrading means editing the version, regenerating the lock, and restarting.
+The hub won't start if the lock is missing or doesn't match an enabled server. Upgrading on disk means editing the version, regenerating the lock, and restarting; upgrading in the **Catalog** tab regenerates the lock and installs the new version live.
 
 To skip this, set `catalog.require_lock = false`. Anything the lock doesn't cover is then resolved at startup, through the same frozen install. Top-level versions stay pinned and install scripts stay off, but dependencies can change between restarts.
 
@@ -475,13 +501,13 @@ Remote entries aren't part of the lockfile. Three things to know about them:
 
 ### Custom servers
 
-With `catalog.allow_custom_servers = true`, users can define their own servers on their instances: any runtime, package, and variables. Versions must still be exact and install scripts stay off, but there's no lock.
+With `catalog.allow_custom_servers = true`, users can define their own servers on their instances: any runtime, package, and variables. Versions must still be exact and install scripts stay off, but there's no lock. Admins can also define custom servers even when `catalog.allow_custom_servers = false`, as long as `admin.allow_custom_servers = true` (the default).
 
-**Every account on such a hub can run any code as the hub's user, including reaching the database credentials and every user's stored values.** Every account is effectively equal to the operator. It's meant for single-user hubs and groups who would give each other shell access anyway. Keep `signup` on `invite-only` or `disabled`, and never turn this on for a hub with users you don't fully trust.
+**Every account allowed to create custom servers can run any code as the hub's user, including reaching the database credentials and every user's stored values.** Enabling `catalog.allow_custom_servers` makes every account effectively equal to the operator. It's meant for single-user hubs and groups who would give each other shell access anyway. Keep `signup` on `invite-only` or `disabled`, and never turn this on for a hub with users you don't fully trust.
 
 ### Remote servers by URL
 
-With `catalog.allow_custom_remotes = true`, users can add any remote MCP server by its URL. The hub checks how the server logs its users in, and suggests OAuth, an access token, or no login.
+With `catalog.allow_custom_remotes = true` (or for admins when `admin.allow_custom_servers = true`), users can add any remote MCP server by its URL. The hub checks how the server logs its users in, and suggests OAuth, an access token, or no login.
 
 This is separate from custom servers and much safer, since no code of theirs runs on the hub. `https` is required, and addresses on your own network are refused, both when the URL is saved and on every connection. The address can't be changed later, so that nobody with access to a signed-in browser can point a saved token at another server.
 
